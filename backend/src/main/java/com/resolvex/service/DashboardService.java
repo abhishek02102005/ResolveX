@@ -42,7 +42,7 @@ public class DashboardService {
         long totalTickets = ticketRepository.count();
         dto.setTotalTickets(totalTickets);
 
-        long openCount = ticketRepository.countByStatus(TicketStatus.OPEN);
+        long openCount = ticketRepository.countByStatus(TicketStatus.OPEN) + ticketRepository.countByStatus(TicketStatus.REOPENED);
         long assignedCount = ticketRepository.countByStatus(TicketStatus.ASSIGNED);
         dto.setOpenTickets(openCount + assignedCount);
         dto.setInProgressTickets(ticketRepository.countByStatus(TicketStatus.IN_PROGRESS) + ticketRepository.countByStatus(TicketStatus.ON_HOLD));
@@ -53,26 +53,23 @@ public class DashboardService {
         long overdueCount = ticketRepository.countByIsOverdueTrue();
         dto.setOverdueTickets(overdueCount);
 
-        double compliance = totalTickets > 0 ? Math.max(0.0, Math.min(100.0, ((double) (totalTickets - overdueCount) / totalTickets) * 100)) : 100.0;
+        double compliance = totalTickets > 0
+                ? Math.max(0.0, Math.min(100.0, ((double) (totalTickets - overdueCount) / totalTickets) * 100.0))
+                : 100.0;
         dto.setSlaComplianceRate(Math.round(compliance * 10.0) / 10.0);
 
-        // Status Chart Data
         List<DashboardDtos.ChartDataPoint> statusPoints = new ArrayList<>();
         for (TicketStatus status : TicketStatus.values()) {
-            long count = ticketRepository.countByStatus(status);
-            statusPoints.add(new DashboardDtos.ChartDataPoint(status.name(), count));
+            statusPoints.add(new DashboardDtos.ChartDataPoint(status.name(), ticketRepository.countByStatus(status)));
         }
         dto.setTicketsByStatus(statusPoints);
 
-        // Priority Chart Data
         List<DashboardDtos.ChartDataPoint> priorityPoints = new ArrayList<>();
         for (TicketPriority priority : TicketPriority.values()) {
-            long count = ticketRepository.countByPriority(priority);
-            priorityPoints.add(new DashboardDtos.ChartDataPoint(priority.name(), count));
+            priorityPoints.add(new DashboardDtos.ChartDataPoint(priority.name(), ticketRepository.countByPriority(priority)));
         }
         dto.setTicketsByPriority(priorityPoints);
 
-        // Tickets Trend (Last 7 days)
         OffsetDateTime sevenDaysAgo = OffsetDateTime.now().minusDays(7);
         List<Object[]> trendRows = ticketRepository.countTicketsTrendLastDays(sevenDaysAgo);
         List<DashboardDtos.ChartDataPoint> trendPoints = new ArrayList<>();
@@ -86,11 +83,11 @@ public class DashboardService {
         }
         dto.setTicketsTrend(trendPoints);
 
-        // Workload distribution
         List<User> employees = userRepository.findAllActiveEmployees();
         List<DashboardDtos.WorkloadItem> workloads = employees.stream().map(emp -> {
             long active = ticketRepository.countActiveTicketsByAssignedTo(emp.getId());
-            return new DashboardDtos.WorkloadItem(emp.getId(), emp.getFullName(), emp.getEmail(), active, 0);
+            long empResolved = ticketRepository.countResolvedTicketsByAssignedToId(emp.getId());
+            return new DashboardDtos.WorkloadItem(emp.getId(), emp.getFullName(), emp.getEmail(), active, empResolved);
         }).collect(Collectors.toList());
         dto.setTeamWorkloads(workloads);
 
@@ -104,38 +101,59 @@ public class DashboardService {
         User manager = userRepository.findById(managerUserId).orElse(null);
         Long deptId = manager != null && manager.getDepartment() != null ? manager.getDepartment().getId() : null;
 
-        List<User> teamEmployees = deptId != null ? userRepository.findByDepartmentId(deptId) : userRepository.findAllActiveEmployees();
+        List<User> teamEmployees = deptId != null
+                ? userRepository.findByDepartmentId(deptId)
+                : userRepository.findAllActiveEmployees();
 
-        long activeCount = 0;
         List<DashboardDtos.WorkloadItem> workloads = new ArrayList<>();
         for (User emp : teamEmployees) {
-            if ("EMPLOYEE".equalsIgnoreCase(emp.getRole().getName().name())) {
+            if ("EMPLOYEE".equalsIgnoreCase(emp.getRole().getName().name()) && Boolean.TRUE.equals(emp.getActive())) {
                 long active = ticketRepository.countActiveTicketsByAssignedTo(emp.getId());
-                activeCount += active;
-                workloads.add(new DashboardDtos.WorkloadItem(emp.getId(), emp.getFullName(), emp.getEmail(), active, 0));
+                long empResolved = ticketRepository.countResolvedTicketsByAssignedToId(emp.getId());
+                workloads.add(new DashboardDtos.WorkloadItem(emp.getId(), emp.getFullName(), emp.getEmail(), active, empResolved));
             }
         }
         dto.setEmployeeWorkloads(workloads);
+
+        List<Ticket> deptTickets = deptId != null
+                ? ticketRepository.findAllByDepartmentScope(deptId)
+                : ticketRepository.findAll();
+
+        long activeCount = deptTickets.stream()
+                .filter(t -> t.getStatus() != TicketStatus.RESOLVED && t.getStatus() != TicketStatus.CLOSED)
+                .count();
+        long pendingCount = deptTickets.stream()
+                .filter(t -> t.getStatus() == TicketStatus.OPEN || t.getStatus() == TicketStatus.ASSIGNED || t.getStatus() == TicketStatus.REOPENED)
+                .count();
+        long resolvedCount = deptTickets.stream()
+                .filter(t -> t.getStatus() == TicketStatus.RESOLVED || t.getStatus() == TicketStatus.CLOSED)
+                .count();
+        long overdueCount = deptTickets.stream()
+                .filter(t -> Boolean.TRUE.equals(t.getIsOverdue()))
+                .count();
+
         dto.setTeamActiveTickets(activeCount);
-        dto.setTeamPendingTickets(ticketRepository.countByStatus(TicketStatus.OPEN) + ticketRepository.countByStatus(TicketStatus.ASSIGNED));
-        dto.setTeamResolvedTickets(ticketRepository.countByStatus(TicketStatus.RESOLVED));
+        dto.setTeamPendingTickets(pendingCount);
+        dto.setTeamResolvedTickets(resolvedCount);
+        dto.setTeamOverdueTickets(overdueCount);
 
-        long overdue = ticketRepository.countByIsOverdueTrue();
-        dto.setTeamOverdueTickets(overdue);
-
-        long total = activeCount + dto.getTeamResolvedTickets();
-        double compliance = total > 0 ? Math.max(0.0, Math.min(100.0, ((double) (total - overdue) / total) * 100)) : 100.0;
+        long total = deptTickets.size();
+        double compliance = total > 0
+                ? Math.max(0.0, Math.min(100.0, ((double) (total - overdueCount) / total) * 100.0))
+                : 100.0;
         dto.setSlaCompliancePercentage(Math.round(compliance * 10.0) / 10.0);
 
         List<DashboardDtos.ChartDataPoint> priorityPoints = new ArrayList<>();
         for (TicketPriority priority : TicketPriority.values()) {
-            priorityPoints.add(new DashboardDtos.ChartDataPoint(priority.name(), ticketRepository.countByPriority(priority)));
+            long count = deptTickets.stream().filter(t -> t.getPriority() == priority).count();
+            priorityPoints.add(new DashboardDtos.ChartDataPoint(priority.name(), count));
         }
         dto.setTicketsByPriority(priorityPoints);
 
         List<DashboardDtos.ChartDataPoint> statusPoints = new ArrayList<>();
         for (TicketStatus status : TicketStatus.values()) {
-            statusPoints.add(new DashboardDtos.ChartDataPoint(status.name(), ticketRepository.countByStatus(status)));
+            long count = deptTickets.stream().filter(t -> t.getStatus() == status).count();
+            statusPoints.add(new DashboardDtos.ChartDataPoint(status.name(), count));
         }
         dto.setTicketsByStatus(statusPoints);
 
@@ -146,31 +164,17 @@ public class DashboardService {
     public DashboardDtos.EmployeeDashboardDto getEmployeeDashboard(Long employeeUserId) {
         DashboardDtos.EmployeeDashboardDto dto = new DashboardDtos.EmployeeDashboardDto();
 
-        long assigned = ticketRepository.countActiveTicketsByAssignedTo(employeeUserId);
-        dto.setMyAssignedTickets(assigned);
+        dto.setMyAssignedTickets(ticketRepository.countActiveTicketsByAssignedTo(employeeUserId));
+        dto.setMyInProgressTickets(ticketRepository.countByAssignedToIdAndStatus(employeeUserId, TicketStatus.IN_PROGRESS));
+        dto.setMyResolvedTickets(ticketRepository.countResolvedTicketsByAssignedToId(employeeUserId));
+        dto.setMyOverdueTickets(ticketRepository.countActiveOverdueTicketsByAssignedToId(employeeUserId));
 
-        Pageable pageable = PageRequest.of(0, 10, Sort.by(Sort.Direction.DESC, "createdAt"));
-        Page<Ticket> page = ticketRepository.findByAssignedToId(employeeUserId, pageable);
-        List<Ticket> myTickets = page.getContent();
+        Pageable recentPage = PageRequest.of(0, 5, Sort.by(Sort.Direction.DESC, "createdAt"));
+        Page<Ticket> page = ticketRepository.findByAssignedToId(employeeUserId, recentPage);
+        dto.setRecentTickets(page.getContent().stream().map(ticketService::toDto).collect(Collectors.toList()));
 
-        long inProgress = myTickets.stream().filter(t -> t.getStatus() == TicketStatus.IN_PROGRESS).count();
-        long resolved = myTickets.stream().filter(t -> t.getStatus() == TicketStatus.RESOLVED || t.getStatus() == TicketStatus.CLOSED).count();
-        long overdue = myTickets.stream().filter(t -> Boolean.TRUE.equals(t.getIsOverdue())).count();
-
-        dto.setMyInProgressTickets(inProgress);
-        dto.setMyResolvedTickets(resolved);
-        dto.setMyOverdueTickets(overdue);
-
-        dto.setRecentTickets(myTickets.stream().limit(5).map(ticketService::toDto).collect(Collectors.toList()));
-
-        // Upcoming deadlines: non-resolved tickets sorted by due date ascending
-        List<TicketDtos.TicketDto> deadlines = myTickets.stream()
-                .filter(t -> t.getStatus() != TicketStatus.RESOLVED && t.getStatus() != TicketStatus.CLOSED && t.getDueDate() != null)
-                .sorted(Comparator.comparing(Ticket::getDueDate))
-                .limit(5)
-                .map(ticketService::toDto)
-                .collect(Collectors.toList());
-        dto.setUpcomingDeadlines(deadlines);
+        List<Ticket> deadlines = ticketRepository.findUpcomingDeadlinesByAssignedToId(employeeUserId, PageRequest.of(0, 5));
+        dto.setUpcomingDeadlines(deadlines.stream().map(ticketService::toDto).collect(Collectors.toList()));
 
         return dto;
     }
@@ -179,13 +183,9 @@ public class DashboardService {
     public DashboardDtos.CustomerDashboardDto getCustomerDashboard(Long customerUserId) {
         DashboardDtos.CustomerDashboardDto dto = new DashboardDtos.CustomerDashboardDto();
 
-        long total = ticketRepository.countByCreatedById(customerUserId);
-        long active = ticketRepository.countActiveTicketsByCreatedById(customerUserId);
-        long resolved = ticketRepository.countResolvedTicketsByCreatedById(customerUserId);
-
-        dto.setTotalTickets(total);
-        dto.setOpenTickets(active);
-        dto.setResolvedTickets(resolved);
+        dto.setTotalTickets(ticketRepository.countByCreatedById(customerUserId));
+        dto.setOpenTickets(ticketRepository.countActiveTicketsByCreatedById(customerUserId));
+        dto.setResolvedTickets(ticketRepository.countResolvedTicketsByCreatedById(customerUserId));
 
         Pageable pageable = PageRequest.of(0, 5, Sort.by(Sort.Direction.DESC, "createdAt"));
         Page<Ticket> page = ticketRepository.findByCreatedById(customerUserId, pageable);

@@ -10,7 +10,9 @@ import com.resolvex.service.TicketService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import org.springframework.core.io.Resource;
 import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -84,7 +86,7 @@ public class TicketController {
     }
 
     @PatchMapping("/{id}/status")
-    @Operation(summary = "Update ticket status according to business workflow rules")
+    @Operation(summary = "Update ticket status according to role and workflow rules")
     public ResponseEntity<ApiResponse<TicketDtos.TicketDto>> updateStatus(
             @PathVariable Long id,
             @Valid @RequestBody TicketDtos.TicketStatusUpdateRequest request,
@@ -122,5 +124,19 @@ public class TicketController {
             @AuthenticationPrincipal UserPrincipal currentUser) {
         TicketDtos.TicketAttachmentDto attachment = ticketService.uploadAttachment(id, file, currentUser);
         return ResponseEntity.ok(ApiResponse.success("Attachment uploaded successfully", attachment));
+    }
+
+    @GetMapping("/{id}/attachments/{attachmentId}")
+    @Operation(summary = "Download a ticket attachment securely")
+    public ResponseEntity<Resource> downloadAttachment(
+            @PathVariable Long id,
+            @PathVariable Long attachmentId,
+            @AuthenticationPrincipal UserPrincipal currentUser) {
+        TicketService.AttachmentDownload download = ticketService.downloadAttachment(id, attachmentId, currentUser);
+        String contentType = download.contentType() != null ? download.contentType() : MediaType.APPLICATION_OCTET_STREAM_VALUE;
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(contentType))
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + download.fileName().replace("\"", "_") + "\"")
+                .body(download.resource());
     }
 }

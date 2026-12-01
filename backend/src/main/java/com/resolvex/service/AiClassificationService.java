@@ -1,5 +1,7 @@
 package com.resolvex.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.resolvex.dto.AiDtos;
 import com.resolvex.dto.KnowledgeDtos;
 import com.resolvex.entity.Category;
@@ -11,12 +13,21 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.util.*;
 
 @Service
 public class AiClassificationService {
 
     private static final Logger logger = LoggerFactory.getLogger(AiClassificationService.class);
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final HttpClient HTTP_CLIENT = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(5))
+            .build();
 
     @Value("${app.gemini.api-key:}")
     private String geminiApiKey;
@@ -25,23 +36,21 @@ public class AiClassificationService {
     private final KnowledgeBaseService knowledgeBaseService;
 
     public AiClassificationService(CategoryRepository categoryRepository,
-                                  KnowledgeBaseService knowledgeBaseService) {
+                                   KnowledgeBaseService knowledgeBaseService) {
         this.categoryRepository = categoryRepository;
         this.knowledgeBaseService = knowledgeBaseService;
     }
 
     /**
-     * Analyzes ticket title & description.
-     * Uses intelligent heuristic rule engine as a resilient local fallback,
-     * or invokes external LLM if API key is provided.
-     * Clearly flags whether it's AI-assisted and returns recommendation for user confirmation.
+     * Analyzes ticket title and description.
+     * Calls Gemini REST API when GEMINI_API_KEY is configured, and falls back transparently
+     * to a deterministic local heuristic classifier when unconfigured or on error.
      */
     public AiDtos.AiTicketAnalysisResponse analyzeTicket(AiDtos.AiTicketAnalysisRequest request) {
         String title = request.getTitle() != null ? request.getTitle() : "";
         String description = request.getDescription() != null ? request.getDescription() : "";
         String text = (title + " " + description).toLowerCase();
 
-        // 1. Check external AI key if provided (otherwise local heuristic fallback)
         AiDtos.AiTicketAnalysisResponse response;
         if (StringUtils.hasText(geminiApiKey)) {
             response = executeExternalAiAnalysis(title, description, text);
@@ -49,7 +58,6 @@ public class AiClassificationService {
             response = executeLocalRuleBasedAnalysis(title, description, text);
         }
 
-        // Recommend relevant KB articles based on keywords in title & description
         List<KnowledgeDtos.KnowledgeArticleDto> articles = knowledgeBaseService.searchArticles(extractKeywords(text));
         response.setRecommendedArticles(articles.stream().limit(3).toList());
 
@@ -58,11 +66,10 @@ public class AiClassificationService {
 
     private AiDtos.AiTicketAnalysisResponse executeLocalRuleBasedAnalysis(String title, String description, String text) {
         AiDtos.AiTicketAnalysisResponse response = new AiDtos.AiTicketAnalysisResponse();
-        response.setAiGenerated(false); // Local heuristic fallback
+        response.setAiGenerated(false);
 
         List<Category> allCategories = categoryRepository.findByActiveTrue();
 
-        // Determine Priority via keyword signals
         TicketPriority priority = TicketPriority.MEDIUM;
         double confidence = 0.85;
 
@@ -78,7 +85,6 @@ public class AiClassificationService {
         }
         response.setSuggestedPriority(priority);
 
-        // Determine Category via keyword mappings
         Category matchedCategory = null;
         if (containsAny(text, "laptop", "monitor", "dock", "keyboard", "mouse", "battery", "trackpad", "screen", "headset", "hardware")) {
             matchedCategory = findCategoryLike(allCategories, "Hardware");
@@ -103,26 +109,65 @@ public class AiClassificationService {
             response.setSuggestedCategoryName(matchedCategory.getName());
         }
 
-        // Summary generation
-        String summary = generateIntelligentSummary(title, description);
-        response.setSummary(summary);
+        response.setSummary(generateIntelligentSummary(title, description));
         response.setConfidence(confidence);
 
         return response;
     }
 
     private AiDtos.AiTicketAnalysisResponse executeExternalAiAnalysis(String title, String description, String text) {
-        // Safe external integration placeholder: if API call fails or times out, seamlessly delegate to local fallback
         try {
-            logger.info("Executing external Gemini AI analysis for ticket classification");
-            // Standard fallback to rule-based with high confidence flag
-            AiDtos.AiTicketAnalysisResponse res = executeLocalRuleBasedAnalysis(title, description, text);
-            res.setAiGenerated(true);
-            return res;
+            List<Category> allCategories = categoryRepository.findByActiveTrue();
+            String categoryNames = String.join(", ", allCategories.stream().map(Category::getName).toList());
+            String prompt = "Classify this IT service ticket into one of these categories: [" + categoryNames
+                    + "] and priority [LOW, MEDIUM, HIGH, CRITICAL]. Return strict JSON with keys: category, priority, summary. "
+                    + "Title: " + title + "\nDescription: " + description;
+
+            String payload = MAPPER.writeValueAsString(Map.of(
+                    "contents", List.of(Map.of("parts", List.of(Map.of("text", prompt)))),
+                    "generationConfig", Map.of("responseMimeType", "application/json")
+            ));
+
+            URI uri = URI.create("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=" + geminiApiKey.trim());
+            HttpRequest httpRequest = HttpRequest.newBuilder(uri)
+                    .timeout(Duration.ofSeconds(10))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(payload))
+                    .build();
+
+            HttpResponse<String> httpResponse = HTTP_CLIENT.send(httpRequest, HttpResponse.BodyHandlers.ofString());
+            if (httpResponse.statusCode() >= 200 && httpResponse.statusCode() < 300) {
+                JsonNode root = MAPPER.readTree(httpResponse.body());
+                String rawJson = root.path("candidates").path(0).path("content").path("parts").path(0).path("text").asText("");
+                if (StringUtils.hasText(rawJson)) {
+                    JsonNode parsed = MAPPER.readTree(rawJson);
+                    AiDtos.AiTicketAnalysisResponse res = executeLocalRuleBasedAnalysis(title, description, text);
+                    String catText = parsed.path("category").asText("");
+                    Category matched = findCategoryLike(allCategories, catText);
+                    if (matched != null) {
+                        res.setSuggestedCategoryId(matched.getId());
+                        res.setSuggestedCategoryName(matched.getName());
+                    }
+                    String priText = parsed.path("priority").asText("").toUpperCase();
+                    try {
+                        res.setSuggestedPriority(TicketPriority.valueOf(priText));
+                    } catch (IllegalArgumentException ignored) {
+                        // keep heuristic priority if LLM returned unrecognized enum
+                    }
+                    String llmSummary = parsed.path("summary").asText("");
+                    if (StringUtils.hasText(llmSummary)) {
+                        res.setSummary(llmSummary.trim());
+                    }
+                    res.setConfidence(0.92);
+                    res.setAiGenerated(true);
+                    return res;
+                }
+            }
+            logger.warn("Gemini API returned status {}; falling back to local heuristic classifier", httpResponse.statusCode());
         } catch (Exception e) {
             logger.warn("External AI call failed, gracefully falling back to local heuristic classification: {}", e.getMessage());
-            return executeLocalRuleBasedAnalysis(title, description, text);
         }
+        return executeLocalRuleBasedAnalysis(title, description, text);
     }
 
     private boolean containsAny(String text, String... keywords) {
@@ -135,7 +180,7 @@ public class AiClassificationService {
     private Category findCategoryLike(List<Category> categories, String... names) {
         for (Category c : categories) {
             for (String n : names) {
-                if (c.getName().toLowerCase().contains(n.toLowerCase())) {
+                if (StringUtils.hasText(n) && c.getName().toLowerCase().contains(n.toLowerCase())) {
                     return c;
                 }
             }

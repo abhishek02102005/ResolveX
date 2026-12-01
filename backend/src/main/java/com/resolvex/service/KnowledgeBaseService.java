@@ -41,7 +41,7 @@ public class KnowledgeBaseService {
 
     @Transactional(readOnly = true)
     public PagedResponse<KnowledgeDtos.KnowledgeArticleDto> getPublishedArticles(int page, int size) {
-        Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt"));
+        Pageable pageable = PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), 50), Sort.by(Sort.Direction.DESC, "createdAt"));
         Page<KnowledgeArticle> paged = articleRepository.findByIsPublishedTrue(pageable);
         List<KnowledgeDtos.KnowledgeArticleDto> dtos = paged.getContent().stream().map(this::toDto).collect(Collectors.toList());
 
@@ -51,7 +51,10 @@ public class KnowledgeBaseService {
     @Transactional(readOnly = true)
     public List<KnowledgeDtos.KnowledgeArticleDto> searchArticles(String query) {
         if (!StringUtils.hasText(query)) {
-            return articleRepository.findAll().stream().limit(10).map(this::toDto).collect(Collectors.toList());
+            return articleRepository.findByIsPublishedTrue(PageRequest.of(0, 10, Sort.by(Sort.Direction.DESC, "createdAt")))
+                    .getContent().stream()
+                    .map(this::toDto)
+                    .collect(Collectors.toList());
         }
         return articleRepository.searchArticles(query.trim()).stream()
                 .map(this::toDto)
@@ -59,11 +62,16 @@ public class KnowledgeBaseService {
     }
 
     @Transactional
-    public KnowledgeDtos.KnowledgeArticleDto getArticleById(Long id) {
+    public KnowledgeDtos.KnowledgeArticleDto getArticleById(Long id, UserPrincipal currentUser) {
         KnowledgeArticle article = articleRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("KnowledgeArticle", "id", id));
 
-        // Increment view count
+        boolean isPrivileged = currentUser != null
+                && ("ADMIN".equalsIgnoreCase(currentUser.getRole()) || "MANAGER".equalsIgnoreCase(currentUser.getRole()));
+        if (!Boolean.TRUE.equals(article.getIsPublished()) && !isPrivileged) {
+            throw new ResourceNotFoundException("KnowledgeArticle", "id", id);
+        }
+
         article.setViewsCount(article.getViewsCount() + 1);
         KnowledgeArticle saved = articleRepository.save(article);
 
@@ -76,7 +84,8 @@ public class KnowledgeBaseService {
 
         Category category = null;
         if (request.getCategoryId() != null) {
-            category = categoryRepository.findById(request.getCategoryId()).orElse(null);
+            category = categoryRepository.findById(request.getCategoryId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Category", "id", request.getCategoryId()));
         }
 
         KnowledgeArticle article = new KnowledgeArticle(
@@ -110,7 +119,8 @@ public class KnowledgeBaseService {
         article.setContent(request.getContent().trim());
         article.setSummary(request.getSummary());
         if (request.getCategoryId() != null) {
-            article.setCategory(categoryRepository.findById(request.getCategoryId()).orElse(null));
+            article.setCategory(categoryRepository.findById(request.getCategoryId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Category", "id", request.getCategoryId())));
         }
         if (request.getIsPublished() != null) {
             article.setIsPublished(request.getIsPublished());

@@ -16,6 +16,8 @@ import com.resolvex.specification.TicketSpecification;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.Resource;
+import org.springframework.core.io.UrlResource;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -28,18 +30,26 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
+import java.net.MalformedURLException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.time.OffsetDateTime;
 import java.util.*;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.stream.Collectors;
 
 @Service
 public class TicketService {
 
     private static final Logger logger = LoggerFactory.getLogger(TicketService.class);
+    private static final Set<String> ALLOWED_SORT_FIELDS = Set.of(
+            "id", "ticketCode", "title", "priority", "status", "createdAt", "updatedAt", "dueDate"
+    );
+    private static final Set<String> SAFE_EXTENSIONS = Set.of(
+            ".png", ".jpg", ".jpeg", ".pdf", ".txt", ".csv", ".doc", ".docx", ".zip", ".log"
+    );
 
     private final TicketRepository ticketRepository;
     private final UserRepository userRepository;
@@ -49,6 +59,7 @@ public class TicketService {
     private final TicketHistoryRepository historyRepository;
     private final TicketAttachmentRepository attachmentRepository;
     private final AssignmentRepository assignmentRepository;
+    private final SlaEscalationRepository slaEscalationRepository;
     private final AssignmentEngine assignmentEngine;
     private final SlaService slaService;
     private final NotificationService notificationService;
@@ -65,6 +76,7 @@ public class TicketService {
                          TicketHistoryRepository historyRepository,
                          TicketAttachmentRepository attachmentRepository,
                          AssignmentRepository assignmentRepository,
+                         SlaEscalationRepository slaEscalationRepository,
                          AssignmentEngine assignmentEngine,
                          SlaService slaService,
                          NotificationService notificationService,
@@ -77,6 +89,7 @@ public class TicketService {
         this.historyRepository = historyRepository;
         this.attachmentRepository = attachmentRepository;
         this.assignmentRepository = assignmentRepository;
+        this.slaEscalationRepository = slaEscalationRepository;
         this.assignmentEngine = assignmentEngine;
         this.slaService = slaService;
         this.notificationService = notificationService;
@@ -95,7 +108,8 @@ public class TicketService {
 
         Team team = null;
         if (request.getTeamId() != null) {
-            team = teamRepository.findById(request.getTeamId()).orElse(null);
+            team = teamRepository.findById(request.getTeamId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Team", "id", request.getTeamId()));
         }
 
         Ticket ticket = new Ticket();
@@ -111,17 +125,15 @@ public class TicketService {
         OffsetDateTime dueDate = slaService.calculateDueDate(priority, now);
         ticket.setDueDate(dueDate);
 
-        // Generate unique code
         String ticketCode = generateUniqueTicketCode();
         ticket.setTicketCode(ticketCode);
 
-        // Assignment logic:
         User assignee = null;
         AssignmentType assignType = AssignmentType.AUTOMATIC;
         String assignReason = "Automated Workload-Based Assignment";
 
-        if (request.getAssignedToId() != null && (isManagerOrAdmin(currentUser))) {
-            assignee = userRepository.findById(request.getAssignedToId()).orElse(null);
+        if (request.getAssignedToId() != null && isManagerOrAdmin(currentUser)) {
+            assignee = validateAssignableStaff(request.getAssignedToId());
             assignType = AssignmentType.MANUAL;
             assignReason = "Manual pre-assignment on ticket creation";
         } else {
@@ -138,16 +150,13 @@ public class TicketService {
 
         Ticket savedTicket = ticketRepository.save(ticket);
 
-        // Record history
         TicketHistory history = new TicketHistory(savedTicket, creator, "CREATE", null, null, "Ticket created with status " + savedTicket.getStatus());
         historyRepository.save(history);
 
-        // Record assignment record if assigned
         if (assignee != null) {
             Assignment assignment = new Assignment(savedTicket, creator, assignee, assignReason, assignType);
             assignmentRepository.save(assignment);
 
-            // Notify assignee
             notificationService.createAndSendNotification(
                     assignee,
                     "New Ticket Assigned: " + ticketCode,
@@ -158,7 +167,6 @@ public class TicketService {
             );
         }
 
-        // Notify user about ticket creation
         notificationService.createAndSendNotification(
                 creator,
                 "Ticket Submitted: " + ticketCode,
@@ -179,14 +187,10 @@ public class TicketService {
         Ticket ticket = ticketRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Ticket", "id", id));
 
-        // Role check
-        if (isCustomer(currentUser) && !ticket.getCreatedBy().getId().equals(currentUser.getId())) {
-            throw new AccessDeniedException("You are not authorized to view this ticket");
-        }
+        verifyTicketAccess(ticket, currentUser);
 
         TicketDtos.TicketDetailDto detailDto = toDetailDto(ticket);
 
-        // Comments
         List<TicketComment> comments;
         if (isCustomer(currentUser)) {
             comments = commentRepository.findByTicketIdAndIsInternalFalseOrderByCreatedAtAsc(id);
@@ -195,11 +199,9 @@ public class TicketService {
         }
         detailDto.setComments(comments.stream().map(this::toCommentDto).collect(Collectors.toList()));
 
-        // History
         List<TicketHistory> histories = historyRepository.findByTicketIdOrderByCreatedAtDesc(id);
         detailDto.setHistory(histories.stream().map(this::toHistoryDto).collect(Collectors.toList()));
 
-        // Attachments
         List<TicketAttachment> attachments = attachmentRepository.findByTicketIdOrderByCreatedAtDesc(id);
         detailDto.setAttachments(attachments.stream().map(this::toAttachmentDto).collect(Collectors.toList()));
 
@@ -224,16 +226,31 @@ public class TicketService {
             UserPrincipal currentUser
     ) {
         Long enforceCreatedBy = null;
+        Long employeeScopeUserId = null;
+        Long managerScopeDeptId = null;
+
         if (isCustomer(currentUser)) {
             enforceCreatedBy = currentUser.getId();
+        } else if (isEmployee(currentUser)) {
+            employeeScopeUserId = currentUser.getId();
+        } else if (isManager(currentUser)) {
+            User manager = userRepository.findById(currentUser.getId()).orElse(null);
+            if (manager != null && manager.getDepartment() != null) {
+                managerScopeDeptId = manager.getDepartment().getId();
+            }
         }
 
-        Sort sort = Sort.by("desc".equalsIgnoreCase(sortDir) ? Sort.Direction.DESC : Sort.Direction.ASC,
-                StringUtils.hasText(sortBy) ? sortBy : "createdAt");
-        Pageable pageable = PageRequest.of(page, size, sort);
+        String safeSortField = StringUtils.hasText(sortBy) && ALLOWED_SORT_FIELDS.contains(sortBy.trim())
+                ? sortBy.trim()
+                : "createdAt";
+        Sort sort = Sort.by("asc".equalsIgnoreCase(sortDir) ? Sort.Direction.ASC : Sort.Direction.DESC, safeSortField);
+        int boundedSize = Math.min(Math.max(size, 1), 100);
+        Pageable pageable = PageRequest.of(Math.max(page, 0), boundedSize, sort);
 
         Specification<Ticket> spec = TicketSpecification.withFilters(
-                search, status, priority, categoryId, teamId, assignedToId, enforceCreatedBy, isOverdue, startDate, endDate
+                search, status, priority, categoryId, teamId, assignedToId,
+                enforceCreatedBy, employeeScopeUserId, managerScopeDeptId, currentUser.getId(),
+                isOverdue, startDate, endDate
         );
 
         Page<Ticket> ticketPage = ticketRepository.findAll(spec, pageable);
@@ -248,38 +265,51 @@ public class TicketService {
         Ticket ticket = ticketRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Ticket", "id", id));
 
+        verifyTicketAccess(ticket, currentUser);
         User user = userRepository.findById(currentUser.getId()).orElse(null);
 
-        if (isCustomer(currentUser) && !ticket.getCreatedBy().getId().equals(currentUser.getId())) {
-            throw new AccessDeniedException("Not authorized to update this ticket");
+        if (isCustomer(currentUser)) {
+            if (ticket.getStatus() != TicketStatus.OPEN && ticket.getStatus() != TicketStatus.REOPENED) {
+                throw new AccessDeniedException("Customers can only edit ticket details while status is OPEN or REOPENED");
+            }
+            if (request.getPriority() != null || request.getTeamId() != null || request.getCategoryId() != null) {
+                throw new AccessDeniedException("Customers cannot modify ticket priority, category, or team after submission");
+            }
+        } else if (isEmployee(currentUser)) {
+            if (request.getPriority() != null || request.getTeamId() != null) {
+                throw new AccessDeniedException("Only Managers or Administrators can alter ticket priority or team routing");
+            }
         }
 
-        if (StringUtils.hasText(request.getTitle()) && !request.getTitle().equals(ticket.getTitle())) {
-            historyRepository.save(new TicketHistory(ticket, user, "UPDATE_TITLE", "title", ticket.getTitle(), request.getTitle()));
+        if (StringUtils.hasText(request.getTitle()) && !request.getTitle().trim().equals(ticket.getTitle())) {
+            historyRepository.save(new TicketHistory(ticket, user, "UPDATE_TITLE", "title", ticket.getTitle(), request.getTitle().trim()));
             ticket.setTitle(request.getTitle().trim());
         }
 
-        if (StringUtils.hasText(request.getDescription()) && !request.getDescription().equals(ticket.getDescription())) {
-            historyRepository.save(new TicketHistory(ticket, user, "UPDATE_DESCRIPTION", "description", ticket.getDescription(), request.getDescription()));
+        if (StringUtils.hasText(request.getDescription()) && !request.getDescription().trim().equals(ticket.getDescription())) {
+            historyRepository.save(new TicketHistory(ticket, user, "UPDATE_DESCRIPTION", "description", ticket.getDescription(), request.getDescription().trim()));
             ticket.setDescription(request.getDescription().trim());
         }
 
-        if (request.getCategoryId() != null && !request.getCategoryId().equals(ticket.getCategory().getId())) {
+        if (request.getCategoryId() != null && (ticket.getCategory() == null || !request.getCategoryId().equals(ticket.getCategory().getId()))) {
             Category newCategory = categoryRepository.findById(request.getCategoryId())
                     .orElseThrow(() -> new ResourceNotFoundException("Category", "id", request.getCategoryId()));
-            historyRepository.save(new TicketHistory(ticket, user, "UPDATE_CATEGORY", "category", ticket.getCategory().getName(), newCategory.getName()));
+            String oldCatName = ticket.getCategory() != null ? ticket.getCategory().getName() : "None";
+            historyRepository.save(new TicketHistory(ticket, user, "UPDATE_CATEGORY", "category", oldCatName, newCategory.getName()));
             ticket.setCategory(newCategory);
         }
 
         if (request.getPriority() != null && !request.getPriority().equals(ticket.getPriority())) {
             historyRepository.save(new TicketHistory(ticket, user, "UPDATE_PRIORITY", "priority", ticket.getPriority().name(), request.getPriority().name()));
             ticket.setPriority(request.getPriority());
-            // Recalculate SLA due date
             ticket.setDueDate(slaService.calculateDueDate(ticket.getPriority(), ticket.getCreatedAt()));
         }
 
         if (request.getTeamId() != null) {
-            Team newTeam = teamRepository.findById(request.getTeamId()).orElse(null);
+            Team newTeam = teamRepository.findById(request.getTeamId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Team", "id", request.getTeamId()));
+            String oldTeamName = ticket.getTeam() != null ? ticket.getTeam().getName() : "None";
+            historyRepository.save(new TicketHistory(ticket, user, "UPDATE_TEAM", "team", oldTeamName, newTeam.getName()));
             ticket.setTeam(newTeam);
         }
 
@@ -292,6 +322,8 @@ public class TicketService {
         Ticket ticket = ticketRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Ticket", "id", id));
 
+        verifyTicketAccess(ticket, currentUser);
+
         User user = userRepository.findById(currentUser.getId()).orElse(null);
         TicketStatus currentStatus = ticket.getStatus();
         TicketStatus targetStatus = request.getStatus();
@@ -300,8 +332,7 @@ public class TicketService {
             return toDto(ticket);
         }
 
-        // Validate state transitions
-        validateStatusTransition(currentStatus, targetStatus, currentUser);
+        validateStatusTransition(ticket, currentStatus, targetStatus, currentUser);
 
         ticket.setStatus(targetStatus);
         OffsetDateTime now = OffsetDateTime.now();
@@ -309,10 +340,15 @@ public class TicketService {
         if (targetStatus == TicketStatus.RESOLVED) {
             ticket.setResolvedAt(now);
             if (StringUtils.hasText(request.getNotes())) {
-                ticket.setResolutionNotes(request.getNotes());
+                ticket.setResolutionNotes(request.getNotes().trim());
             }
+            resolveOpenEscalations(ticket.getId());
         } else if (targetStatus == TicketStatus.CLOSED) {
+            if (ticket.getResolvedAt() == null) {
+                ticket.setResolvedAt(now);
+            }
             ticket.setClosedAt(now);
+            resolveOpenEscalations(ticket.getId());
         } else if (targetStatus == TicketStatus.REOPENED) {
             ticket.setResolvedAt(null);
             ticket.setClosedAt(null);
@@ -320,22 +356,21 @@ public class TicketService {
 
         Ticket saved = ticketRepository.save(ticket);
 
-        // Record history
-        String noteMsg = StringUtils.hasText(request.getNotes()) ? " - Notes: " + request.getNotes() : "";
+        String noteMsg = StringUtils.hasText(request.getNotes()) ? " - Notes: " + request.getNotes().trim() : "";
         TicketHistory history = new TicketHistory(saved, user, "STATUS_CHANGE", "status", currentStatus.name(), targetStatus.name() + noteMsg);
         historyRepository.save(history);
 
-        // Notify ticket creator
-        notificationService.createAndSendNotification(
-                ticket.getCreatedBy(),
-                "Ticket Status Changed: " + ticket.getTicketCode(),
-                "Your ticket status changed from " + currentStatus + " to " + targetStatus,
-                NotificationType.STATUS_CHANGED,
-                ticket.getId(),
-                "TICKET"
-        );
+        if (ticket.getCreatedBy() != null && !ticket.getCreatedBy().getId().equals(currentUser.getId())) {
+            notificationService.createAndSendNotification(
+                    ticket.getCreatedBy(),
+                    "Ticket Status Changed: " + ticket.getTicketCode(),
+                    "Your ticket status changed from " + currentStatus + " to " + targetStatus,
+                    NotificationType.STATUS_CHANGED,
+                    ticket.getId(),
+                    "TICKET"
+            );
+        }
 
-        // Notify assignee if not the one changing status
         if (ticket.getAssignedTo() != null && !ticket.getAssignedTo().getId().equals(currentUser.getId())) {
             notificationService.createAndSendNotification(
                     ticket.getAssignedTo(),
@@ -355,22 +390,32 @@ public class TicketService {
 
     @Transactional
     public TicketDtos.TicketDto assignTicket(Long id, TicketDtos.AssignTicketRequest request, UserPrincipal currentUser) {
+        if (!isManagerOrAdmin(currentUser)) {
+            throw new AccessDeniedException("Only Managers or Administrators can assign tickets");
+        }
+
         Ticket ticket = ticketRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Ticket", "id", id));
 
+        verifyTicketAccess(ticket, currentUser);
+
+        if (request.getTeamId() != null) {
+            Team team = teamRepository.findById(request.getTeamId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Team", "id", request.getTeamId()));
+            ticket.setTeam(team);
+        }
+
         User assigner = userRepository.findById(currentUser.getId()).orElse(null);
 
-        User assignee = null;
+        User assignee;
         AssignmentType type = AssignmentType.MANUAL;
         String reason = request.getReason();
 
         if (request.getAssignedToId() != null) {
-            assignee = userRepository.findById(request.getAssignedToId())
-                    .orElseThrow(() -> new ResourceNotFoundException("User", "id", request.getAssignedToId()));
+            assignee = validateAssignableStaff(request.getAssignedToId());
         } else {
-            // Trigger auto-assignment engine
             type = AssignmentType.AUTOMATIC;
-            reason = StringUtils.hasText(request.getReason()) ? request.getReason() : "Auto-reassignment requested by manager";
+            reason = StringUtils.hasText(request.getReason()) ? request.getReason() : "Auto-assignment requested by manager";
             Optional<User> best = assignmentEngine.findBestAssignee(ticket.getCategory(), ticket.getTeam());
             if (best.isPresent()) {
                 assignee = best.get();
@@ -381,21 +426,18 @@ public class TicketService {
 
         String oldAssigneeName = ticket.getAssignedTo() != null ? ticket.getAssignedTo().getFullName() : "Unassigned";
         ticket.setAssignedTo(assignee);
-        if (ticket.getStatus() == TicketStatus.OPEN) {
+        if (ticket.getStatus() == TicketStatus.OPEN || ticket.getStatus() == TicketStatus.REOPENED) {
             ticket.setStatus(TicketStatus.ASSIGNED);
         }
 
         Ticket saved = ticketRepository.save(ticket);
 
-        // Save Assignment record
         Assignment assignment = new Assignment(saved, assigner, assignee, reason, type);
         assignmentRepository.save(assignment);
 
-        // Save History
         TicketHistory history = new TicketHistory(saved, assigner, "ASSIGNMENT", "assignedTo", oldAssigneeName, assignee.getFullName());
         historyRepository.save(history);
 
-        // Notify new assignee
         notificationService.createAndSendNotification(
                 assignee,
                 "Ticket Assigned: " + ticket.getTicketCode(),
@@ -416,9 +458,10 @@ public class TicketService {
         Ticket ticket = ticketRepository.findById(ticketId)
                 .orElseThrow(() -> new ResourceNotFoundException("Ticket", "id", ticketId));
 
+        verifyTicketAccess(ticket, currentUser);
+
         User author = userRepository.findById(currentUser.getId()).orElse(null);
 
-        // Customer cannot post internal comments
         boolean isInternal = Boolean.TRUE.equals(request.getIsInternal());
         if (isCustomer(currentUser)) {
             isInternal = false;
@@ -427,13 +470,10 @@ public class TicketService {
         TicketComment comment = new TicketComment(ticket, author, request.getCommentText().trim(), isInternal);
         TicketComment saved = commentRepository.save(comment);
 
-        // History
         String commentNote = isInternal ? "Added internal note" : "Added public comment";
         historyRepository.save(new TicketHistory(ticket, author, "COMMENT", null, null, commentNote));
 
-        // Notifications
         if (!isInternal) {
-            // Notify creator if author is employee/manager
             if (ticket.getCreatedBy() != null && !ticket.getCreatedBy().getId().equals(currentUser.getId())) {
                 notificationService.createAndSendNotification(
                         ticket.getCreatedBy(),
@@ -444,11 +484,10 @@ public class TicketService {
                         "TICKET"
                 );
             }
-            // Notify assignee if author is customer
             if (ticket.getAssignedTo() != null && !ticket.getAssignedTo().getId().equals(currentUser.getId())) {
                 notificationService.createAndSendNotification(
                         ticket.getAssignedTo(),
-                        "New Customer Comment on " + ticket.getTicketCode(),
+                        "New Comment on " + ticket.getTicketCode(),
                         currentUser.getFullName() + " commented: " + truncate(request.getCommentText(), 80),
                         NotificationType.COMMENT_ADDED,
                         ticket.getId(),
@@ -465,32 +504,46 @@ public class TicketService {
         Ticket ticket = ticketRepository.findById(ticketId)
                 .orElseThrow(() -> new ResourceNotFoundException("Ticket", "id", ticketId));
 
+        verifyTicketAccess(ticket, currentUser);
+
         User uploader = userRepository.findById(currentUser.getId()).orElse(null);
 
-        if (file.isEmpty()) {
+        if (file == null || file.isEmpty()) {
             throw new BadRequestException("Uploaded file cannot be empty");
         }
 
-        if (file.getSize() > 10 * 1024 * 1024) { // 10MB limit
+        if (file.getSize() > 10 * 1024 * 1024) {
             throw new BadRequestException("File size exceeds 10MB maximum limit");
         }
 
-        String originalFilename = StringUtils.cleanPath(Objects.requireNonNull(file.getOriginalFilename()));
-        // Safe file extension check
-        String ext = originalFilename.contains(".") ? originalFilename.substring(originalFilename.lastIndexOf(".")).toLowerCase() : "";
-        Set<String> safeExtensions = Set.of(".png", ".jpg", ".jpeg", ".pdf", ".txt", ".csv", ".doc", ".docx", ".zip", ".log");
-        if (!safeExtensions.contains(ext)) {
+        String rawName = file.getOriginalFilename();
+        if (!StringUtils.hasText(rawName)) {
+            throw new BadRequestException("File name cannot be empty");
+        }
+
+        // Strip any directory segments to prevent path traversal
+        String originalFilename = Paths.get(StringUtils.cleanPath(rawName)).getFileName().toString();
+        if (originalFilename.contains("..")) {
+            throw new BadRequestException("Invalid filename sequence detected");
+        }
+
+        String ext = originalFilename.contains(".")
+                ? originalFilename.substring(originalFilename.lastIndexOf(".")).toLowerCase()
+                : "";
+        if (!SAFE_EXTENSIONS.contains(ext)) {
             throw new BadRequestException("File type not allowed: " + ext);
         }
 
         String storedFileName = UUID.randomUUID() + "_" + originalFilename;
-        Path uploadPath = Paths.get(uploadDir);
+        Path uploadRoot = Paths.get(uploadDir).toAbsolutePath().normalize();
 
         try {
-            if (!Files.exists(uploadPath)) {
-                Files.createDirectories(uploadPath);
+            Files.createDirectories(uploadRoot);
+            Path targetLocation = uploadRoot.resolve(storedFileName).normalize();
+            if (!targetLocation.startsWith(uploadRoot)) {
+                throw new BadRequestException("Invalid upload storage path");
             }
-            Path targetLocation = uploadPath.resolve(storedFileName);
+
             Files.copy(file.getInputStream(), targetLocation, StandardCopyOption.REPLACE_EXISTING);
 
             TicketAttachment attachment = new TicketAttachment();
@@ -498,20 +551,129 @@ public class TicketService {
             attachment.setFileName(originalFilename);
             attachment.setFileType(file.getContentType());
             attachment.setFileSize(file.getSize());
-            attachment.setStoragePath(targetLocation.toString());
+            attachment.setStoragePath(storedFileName);
             attachment.setUploadedBy(uploader);
 
             TicketAttachment saved = attachmentRepository.save(attachment);
 
             historyRepository.save(new TicketHistory(ticket, uploader, "ATTACHMENT", "file", null, "Uploaded " + originalFilename));
+            auditService.logAction(uploader, currentUser.getUsername(), "UPLOAD_ATTACHMENT", "TICKET", ticket.getId(),
+                    "Uploaded attachment " + originalFilename, "API");
 
             return toAttachmentDto(saved);
         } catch (IOException e) {
-            throw new BadRequestException("Failed to store uploaded file: " + e.getMessage());
+            logger.error("Failed to store uploaded file for ticket {}", ticketId, e);
+            throw new BadRequestException("Failed to store uploaded file");
         }
     }
 
-    private void validateStatusTransition(TicketStatus current, TicketStatus target, UserPrincipal user) {
+    @Transactional(readOnly = true)
+    public AttachmentDownload downloadAttachment(Long ticketId, Long attachmentId, UserPrincipal currentUser) {
+        Ticket ticket = ticketRepository.findById(ticketId)
+                .orElseThrow(() -> new ResourceNotFoundException("Ticket", "id", ticketId));
+
+        verifyTicketAccess(ticket, currentUser);
+
+        TicketAttachment attachment = attachmentRepository.findById(attachmentId)
+                .orElseThrow(() -> new ResourceNotFoundException("TicketAttachment", "id", attachmentId));
+
+        if (!attachment.getTicket().getId().equals(ticketId)) {
+            throw new ResourceNotFoundException("TicketAttachment", "id", attachmentId);
+        }
+
+        Path uploadRoot = Paths.get(uploadDir).toAbsolutePath().normalize();
+        Path storedPath = Paths.get(attachment.getStoragePath());
+        Path resolved = storedPath.isAbsolute()
+                ? storedPath.normalize()
+                : uploadRoot.resolve(storedPath).normalize();
+
+        if (!resolved.startsWith(uploadRoot) || !Files.exists(resolved)) {
+            throw new ResourceNotFoundException("Attachment file", "id", attachmentId);
+        }
+
+        try {
+            Resource resource = new UrlResource(resolved.toUri());
+            if (!resource.exists() || !resource.isReadable()) {
+                throw new ResourceNotFoundException("Attachment file", "id", attachmentId);
+            }
+            return new AttachmentDownload(resource, attachment.getFileName(), attachment.getFileType());
+        } catch (MalformedURLException e) {
+            throw new ResourceNotFoundException("Attachment file", "id", attachmentId);
+        }
+    }
+
+    public record AttachmentDownload(Resource resource, String fileName, String contentType) {}
+
+    private void verifyTicketAccess(Ticket ticket, UserPrincipal currentUser) {
+        if (isAdmin(currentUser)) {
+            return;
+        }
+        if (isCustomer(currentUser)) {
+            if (ticket.getCreatedBy() == null || !ticket.getCreatedBy().getId().equals(currentUser.getId())) {
+                throw new AccessDeniedException("You are not authorized to access this ticket");
+            }
+            return;
+        }
+        if (isEmployee(currentUser)) {
+            boolean isAssigned = ticket.getAssignedTo() != null && ticket.getAssignedTo().getId().equals(currentUser.getId());
+            boolean isCreator = ticket.getCreatedBy() != null && ticket.getCreatedBy().getId().equals(currentUser.getId());
+            if (!isAssigned && !isCreator) {
+                throw new AccessDeniedException("Employees can only access tickets assigned to or created by them");
+            }
+            return;
+        }
+        if (isManager(currentUser)) {
+            User manager = userRepository.findById(currentUser.getId()).orElse(null);
+            if (manager == null || manager.getDepartment() == null) {
+                return;
+            }
+            Long deptId = manager.getDepartment().getId();
+            boolean inCategoryDept = ticket.getCategory() != null && ticket.getCategory().getDepartment() != null
+                    && deptId.equals(ticket.getCategory().getDepartment().getId());
+            boolean inTeamDept = ticket.getTeam() != null && ticket.getTeam().getDepartment() != null
+                    && deptId.equals(ticket.getTeam().getDepartment().getId());
+            boolean inAssigneeDept = ticket.getAssignedTo() != null && ticket.getAssignedTo().getDepartment() != null
+                    && deptId.equals(ticket.getAssignedTo().getDepartment().getId());
+            boolean isCreator = ticket.getCreatedBy() != null && currentUser.getId().equals(ticket.getCreatedBy().getId());
+
+            if (!inCategoryDept && !inTeamDept && !inAssigneeDept && !isCreator) {
+                throw new AccessDeniedException("Managers can only access tickets within their authorized department");
+            }
+        }
+    }
+
+    private User validateAssignableStaff(Long userId) {
+        User assignee = userRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("User", "id", userId));
+        if (!Boolean.TRUE.equals(assignee.getActive())) {
+            throw new BadRequestException("Cannot assign ticket to an inactive user");
+        }
+        if (assignee.getRole().getName() == RoleName.CUSTOMER) {
+            throw new BadRequestException("Cannot assign a support ticket to a CUSTOMER account");
+        }
+        return assignee;
+    }
+
+    private void validateStatusTransition(Ticket ticket, TicketStatus current, TicketStatus target, UserPrincipal user) {
+        if (isCustomer(user)) {
+            boolean customerAllowed = current == TicketStatus.RESOLVED
+                    && (target == TicketStatus.REOPENED || target == TicketStatus.CLOSED);
+            if (!customerAllowed) {
+                throw new AccessDeniedException("Customers can only REOPEN or CLOSE their own RESOLVED tickets");
+            }
+            return;
+        }
+
+        if (isEmployee(user)) {
+            boolean isAssigned = ticket.getAssignedTo() != null && ticket.getAssignedTo().getId().equals(user.getId());
+            if (!isAssigned) {
+                throw new AccessDeniedException("Only the assigned employee can update work status on this ticket");
+            }
+            if (target == TicketStatus.CLOSED || target == TicketStatus.OPEN || target == TicketStatus.ASSIGNED) {
+                throw new AccessDeniedException("Employees can transition assigned tickets to IN_PROGRESS, ON_HOLD, or RESOLVED");
+            }
+        }
+
         boolean valid = switch (current) {
             case OPEN -> (target == TicketStatus.ASSIGNED || target == TicketStatus.IN_PROGRESS || target == TicketStatus.ON_HOLD || target == TicketStatus.RESOLVED);
             case ASSIGNED -> (target == TicketStatus.IN_PROGRESS || target == TicketStatus.ON_HOLD || target == TicketStatus.RESOLVED);
@@ -519,7 +681,7 @@ public class TicketService {
             case ON_HOLD -> (target == TicketStatus.IN_PROGRESS || target == TicketStatus.RESOLVED);
             case RESOLVED -> (target == TicketStatus.CLOSED || target == TicketStatus.REOPENED);
             case CLOSED -> (target == TicketStatus.REOPENED);
-            case REOPENED -> (target == TicketStatus.ASSIGNED || target == TicketStatus.IN_PROGRESS || target == TicketStatus.RESOLVED);
+            case REOPENED -> (target == TicketStatus.ASSIGNED || target == TicketStatus.IN_PROGRESS || target == TicketStatus.ON_HOLD || target == TicketStatus.RESOLVED);
         };
 
         if (!valid) {
@@ -527,14 +689,46 @@ public class TicketService {
         }
     }
 
+    private void resolveOpenEscalations(Long ticketId) {
+        List<SlaEscalation> escalations = slaEscalationRepository.findByTicketIdOrderByCreatedAtDesc(ticketId);
+        for (SlaEscalation esc : escalations) {
+            if (!Boolean.TRUE.equals(esc.getResolved())) {
+                esc.setResolved(true);
+                slaEscalationRepository.save(esc);
+            }
+        }
+    }
+
     private String generateUniqueTicketCode() {
-        long count = ticketRepository.count();
-        int randomPart = (int) (Math.random() * 900) + 100;
-        return "TICK-" + (1000 + count + 1) + (count % 3 == 0 ? "" : "-" + randomPart);
+        long base = 1001 + ticketRepository.count();
+        String candidate = "TICK-" + base;
+        int attempts = 0;
+        while (ticketRepository.existsByTicketCode(candidate)) {
+            attempts++;
+            int suffix = ThreadLocalRandom.current().nextInt(100, 999);
+            candidate = "TICK-" + base + "-" + suffix;
+            if (attempts > 10) {
+                candidate = "TICK-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
+                break;
+            }
+        }
+        return candidate;
+    }
+
+    private boolean isAdmin(UserPrincipal user) {
+        return "ADMIN".equalsIgnoreCase(user.getRole());
+    }
+
+    private boolean isManager(UserPrincipal user) {
+        return "MANAGER".equalsIgnoreCase(user.getRole());
     }
 
     private boolean isManagerOrAdmin(UserPrincipal user) {
-        return "ADMIN".equalsIgnoreCase(user.getRole()) || "MANAGER".equalsIgnoreCase(user.getRole());
+        return isAdmin(user) || isManager(user);
+    }
+
+    private boolean isEmployee(UserPrincipal user) {
+        return "EMPLOYEE".equalsIgnoreCase(user.getRole());
     }
 
     private boolean isCustomer(UserPrincipal user) {
@@ -548,41 +742,17 @@ public class TicketService {
 
     public TicketDtos.TicketDto toDto(Ticket t) {
         TicketDtos.TicketDto dto = new TicketDtos.TicketDto();
-        dto.setId(t.getId());
-        dto.setTicketCode(t.getTicketCode());
-        dto.setTitle(t.getTitle());
-        dto.setDescription(t.getDescription());
-        if (t.getCategory() != null) {
-            dto.setCategoryId(t.getCategory().getId());
-            dto.setCategoryName(t.getCategory().getName());
-        }
-        dto.setPriority(t.getPriority());
-        dto.setStatus(t.getStatus());
-        if (t.getCreatedBy() != null) {
-            dto.setCreatedById(t.getCreatedBy().getId());
-            dto.setCreatedByName(t.getCreatedBy().getFullName());
-            dto.setCreatedByEmail(t.getCreatedBy().getEmail());
-        }
-        if (t.getAssignedTo() != null) {
-            dto.setAssignedToId(t.getAssignedTo().getId());
-            dto.setAssignedToName(t.getAssignedTo().getFullName());
-        }
-        if (t.getTeam() != null) {
-            dto.setTeamId(t.getTeam().getId());
-            dto.setTeamName(t.getTeam().getName());
-        }
-        dto.setDueDate(t.getDueDate());
-        dto.setResolvedAt(t.getResolvedAt());
-        dto.setClosedAt(t.getClosedAt());
-        dto.setResolutionNotes(t.getResolutionNotes());
-        dto.setIsOverdue(t.getIsOverdue());
-        dto.setCreatedAt(t.getCreatedAt());
-        dto.setUpdatedAt(t.getUpdatedAt());
+        populateBaseTicketFields(t, dto);
         return dto;
     }
 
     private TicketDtos.TicketDetailDto toDetailDto(Ticket t) {
         TicketDtos.TicketDetailDto dto = new TicketDtos.TicketDetailDto();
+        populateBaseTicketFields(t, dto);
+        return dto;
+    }
+
+    private void populateBaseTicketFields(Ticket t, TicketDtos.TicketDto dto) {
         dto.setId(t.getId());
         dto.setTicketCode(t.getTicketCode());
         dto.setTitle(t.getTitle());
@@ -613,7 +783,6 @@ public class TicketService {
         dto.setIsOverdue(t.getIsOverdue());
         dto.setCreatedAt(t.getCreatedAt());
         dto.setUpdatedAt(t.getUpdatedAt());
-        return dto;
     }
 
     private TicketDtos.TicketCommentDto toCommentDto(TicketComment c) {

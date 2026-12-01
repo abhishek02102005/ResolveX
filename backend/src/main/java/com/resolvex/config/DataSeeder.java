@@ -9,14 +9,15 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.OffsetDateTime;
-import java.util.List;
 
 @Component
+@ConditionalOnProperty(name = "app.seed.enabled", havingValue = "true")
 public class DataSeeder implements ApplicationRunner {
 
     private static final Logger logger = LoggerFactory.getLogger(DataSeeder.class);
@@ -24,6 +25,7 @@ public class DataSeeder implements ApplicationRunner {
     private final RoleRepository roleRepository;
     private final DepartmentRepository departmentRepository;
     private final TeamRepository teamRepository;
+    private final TeamMemberRepository teamMemberRepository;
     private final UserRepository userRepository;
     private final CategoryRepository categoryRepository;
     private final SlaPolicyRepository slaPolicyRepository;
@@ -35,6 +37,7 @@ public class DataSeeder implements ApplicationRunner {
     public DataSeeder(RoleRepository roleRepository,
                       DepartmentRepository departmentRepository,
                       TeamRepository teamRepository,
+                      TeamMemberRepository teamMemberRepository,
                       UserRepository userRepository,
                       CategoryRepository categoryRepository,
                       SlaPolicyRepository slaPolicyRepository,
@@ -45,6 +48,7 @@ public class DataSeeder implements ApplicationRunner {
         this.roleRepository = roleRepository;
         this.departmentRepository = departmentRepository;
         this.teamRepository = teamRepository;
+        this.teamMemberRepository = teamMemberRepository;
         this.userRepository = userRepository;
         this.categoryRepository = categoryRepository;
         this.slaPolicyRepository = slaPolicyRepository;
@@ -57,9 +61,8 @@ public class DataSeeder implements ApplicationRunner {
     @Override
     @Transactional
     public void run(ApplicationArguments args) {
-        logger.info("Verifying and seeding baseline demo data if required...");
+        logger.info("Seeding baseline local development demo data...");
 
-        // Ensure roles
         Role adminRole = roleRepository.findByName(RoleName.ADMIN)
                 .orElseGet(() -> roleRepository.save(new Role(RoleName.ADMIN, "System Administrator")));
         Role managerRole = roleRepository.findByName(RoleName.MANAGER)
@@ -69,7 +72,6 @@ public class DataSeeder implements ApplicationRunner {
         Role customerRole = roleRepository.findByName(RoleName.CUSTOMER)
                 .orElseGet(() -> roleRepository.save(new Role(RoleName.CUSTOMER, "End-User Requester")));
 
-        // Ensure departments
         Department itDept = departmentRepository.findByName("Information Technology")
                 .orElseGet(() -> departmentRepository.save(new Department("Information Technology", "Core infrastructure and corporate devices")));
         Department opsDept = departmentRepository.findByName("Operations & Support")
@@ -77,39 +79,39 @@ public class DataSeeder implements ApplicationRunner {
         Department engDept = departmentRepository.findByName("Engineering & DevOps")
                 .orElseGet(() -> departmentRepository.save(new Department("Engineering & DevOps", "Application software and cloud platforms")));
 
-        // Ensure teams
-        Team cloudTeam = teamRepository.findAll().stream().filter(t -> "Infrastructure & Cloud".equals(t.getName())).findFirst()
-                .orElseGet(() -> teamRepository.save(new Team("Infrastructure & Cloud", itDept, "Server infrastructure and cloud")));
-        Team helpdeskTeam = teamRepository.findAll().stream().filter(t -> "Workplace Tech & Helpdesk".equals(t.getName())).findFirst()
-                .orElseGet(() -> teamRepository.save(new Team("Workplace Tech & Helpdesk", itDept, "Laptops and office tech")));
-        Team opsTeam = teamRepository.findAll().stream().filter(t -> "Incident Response & Ops".equals(t.getName())).findFirst()
-                .orElseGet(() -> teamRepository.save(new Team("Incident Response & Ops", opsDept, "High priority triage")));
-        Team appTeam = teamRepository.findAll().stream().filter(t -> "Application Support".equals(t.getName())).findFirst()
-                .orElseGet(() -> teamRepository.save(new Team("Application Support", engDept, "Core web application bug triage")));
+        Team cloudTeam = findOrCreateTeam("Infrastructure & Cloud", itDept, "Server infrastructure and cloud");
+        Team helpdeskTeam = findOrCreateTeam("Workplace Tech & Helpdesk", itDept, "Laptops and office tech");
+        Team opsTeam = findOrCreateTeam("Incident Response & Ops", opsDept, "High priority triage");
+        Team appTeam = findOrCreateTeam("Application Support", engDept, "Core web application bug triage");
 
-        // Password hash for Password@123
         String hashedPass = passwordEncoder.encode("Password@123");
 
-        // Seed Users
-        User admin = seedUser("admin", "admin@resolvex.com", hashedPass, "Alexander Wright (Admin)", adminRole, itDept);
-        User managerIt = seedUser("manager.it", "manager.it@resolvex.com", hashedPass, "Sarah Jenkins (IT Manager)", managerRole, itDept);
-        User managerOps = seedUser("manager.ops", "manager.ops@resolvex.com", hashedPass, "David Ross (Ops Manager)", managerRole, opsDept);
-        User techJohn = seedUser("tech.john", "tech.john@resolvex.com", hashedPass, "John Davis", employeeRole, itDept);
-        User techSarah = seedUser("tech.sarah", "tech.sarah@resolvex.com", hashedPass, "Sarah Miller", employeeRole, itDept);
-        User techAlex = seedUser("tech.alex", "tech.alex@resolvex.com", hashedPass, "Alex Turner", employeeRole, opsDept);
-        User techEmma = seedUser("tech.emma", "tech.emma@resolvex.com", hashedPass, "Emma Watson", employeeRole, opsDept);
-        User techMichael = seedUser("tech.michael", "tech.michael@resolvex.com", hashedPass, "Michael Chang", employeeRole, engDept);
-        User customerAlice = seedUser("customer.alice", "customer.alice@acme.com", hashedPass, "Alice Sterling (Acme Corp)", customerRole, null);
-        User customerBob = seedUser("customer.bob", "customer.bob@globex.com", hashedPass, "Bob Henderson (Globex)", customerRole, null);
-        User customerCharlie = seedUser("customer.charlie", "customer.charlie@initech.com", hashedPass, "Charlie Vance (Initech)", customerRole, null);
+        User admin = seedUserIfAbsent("admin", "admin@resolvex.com", hashedPass, "Alexander Wright (Admin)", adminRole, itDept);
+        User managerIt = seedUserIfAbsent("manager.it", "manager.it@resolvex.com", hashedPass, "Sarah Jenkins (IT Manager)", managerRole, itDept);
+        User managerOps = seedUserIfAbsent("manager.ops", "manager.ops@resolvex.com", hashedPass, "David Ross (Ops Manager)", managerRole, opsDept);
+        User techJohn = seedUserIfAbsent("tech.john", "tech.john@resolvex.com", hashedPass, "John Davis", employeeRole, itDept);
+        User techSarah = seedUserIfAbsent("tech.sarah", "tech.sarah@resolvex.com", hashedPass, "Sarah Miller", employeeRole, itDept);
+        User techAlex = seedUserIfAbsent("tech.alex", "tech.alex@resolvex.com", hashedPass, "Alex Turner", employeeRole, opsDept);
+        User techEmma = seedUserIfAbsent("tech.emma", "tech.emma@resolvex.com", hashedPass, "Emma Watson", employeeRole, opsDept);
+        User techMichael = seedUserIfAbsent("tech.michael", "tech.michael@resolvex.com", hashedPass, "Michael Chang", employeeRole, engDept);
+        User customerAlice = seedUserIfAbsent("customer.alice", "customer.alice@acme.com", hashedPass, "Alice Sterling (Acme Corp)", customerRole, null);
+        User customerBob = seedUserIfAbsent("customer.bob", "customer.bob@globex.com", hashedPass, "Bob Henderson (Globex)", customerRole, null);
+        User customerCharlie = seedUserIfAbsent("customer.charlie", "customer.charlie@initech.com", hashedPass, "Charlie Vance (Initech)", customerRole, null);
 
-        // Ensure SLA Policies
+        // Seed Team Memberships so team-based automated routing works locally
+        seedTeamMember(cloudTeam, techJohn, false);
+        seedTeamMember(cloudTeam, techSarah, true);
+        seedTeamMember(helpdeskTeam, techJohn, false);
+        seedTeamMember(helpdeskTeam, techSarah, false);
+        seedTeamMember(opsTeam, techAlex, true);
+        seedTeamMember(opsTeam, techEmma, false);
+        seedTeamMember(appTeam, techMichael, true);
+
         seedSlaPolicy("Critical Outage SLA", TicketPriority.CRITICAL, 1, 4, 3);
         seedSlaPolicy("High Priority Incident SLA", TicketPriority.HIGH, 2, 8, 6);
         seedSlaPolicy("Standard Business SLA", TicketPriority.MEDIUM, 4, 24, 20);
         seedSlaPolicy("Low Priority Request SLA", TicketPriority.LOW, 8, 48, 40);
 
-        // Ensure Categories
         Category catHardware = seedCategory("Hardware & Peripherals", "Physical devices, monitors, docking stations", itDept, TicketPriority.MEDIUM);
         Category catNetwork = seedCategory("Network & Remote Access", "VPN, office Wi-Fi, DNS, and connectivity issues", itDept, TicketPriority.HIGH);
         Category catCloud = seedCategory("Cloud Infrastructure", "AWS/GCP resources, databases, container clusters", itDept, TicketPriority.CRITICAL);
@@ -118,15 +120,13 @@ public class DataSeeder implements ApplicationRunner {
         Category catBilling = seedCategory("Billing & Invoicing", "Enterprise subscription billing, invoice queries, and payments", opsDept, TicketPriority.LOW);
         Category catBug = seedCategory("Bug & Technical Defect", "Reported software bugs, API exceptions, and regressions", engDept, TicketPriority.HIGH);
 
-        // Ensure 20 Sample Tickets
-        if (ticketRepository.count() < 10) {
+        if (ticketRepository.count() == 0) {
             seedSampleTickets(admin, managerIt, techJohn, techSarah, techAlex, techEmma, techMichael,
                     customerAlice, customerBob, customerCharlie,
                     catHardware, catNetwork, catCloud, catSoftware, catAccess, catBilling, catBug,
                     cloudTeam, helpdeskTeam, opsTeam, appTeam);
         }
 
-        // Ensure Knowledge Base Articles
         if (articleRepository.count() == 0) {
             articleRepository.save(new KnowledgeArticle(
                     "How to configure Corporate VPN on macOS and Windows",
@@ -154,20 +154,29 @@ public class DataSeeder implements ApplicationRunner {
             ));
         }
 
-        logger.info("Demo data seeding completed successfully.");
+        logger.info("Local demo data seeding completed.");
     }
 
-    private User seedUser(String username, String email, String passwordHash, String fullName, Role role, Department dept) {
-        return userRepository.findByUsername(username).map(existing -> {
-            // Update password hash to guarantee match
-            existing.setPasswordHash(passwordHash);
-            return userRepository.save(existing);
-        }).orElseGet(() -> {
+    private Team findOrCreateTeam(String name, Department dept, String desc) {
+        return teamRepository.findAll().stream()
+                .filter(t -> name.equals(t.getName()))
+                .findFirst()
+                .orElseGet(() -> teamRepository.save(new Team(name, dept, desc)));
+    }
+
+    private User seedUserIfAbsent(String username, String email, String passwordHash, String fullName, Role role, Department dept) {
+        return userRepository.findByUsername(username).orElseGet(() -> {
             User u = new User(username, email, passwordHash, fullName, role);
             u.setDepartment(dept);
             u.setActive(true);
             return userRepository.save(u);
         });
+    }
+
+    private void seedTeamMember(Team team, User user, boolean isLead) {
+        if (teamMemberRepository.findByTeamIdAndUserId(team.getId(), user.getId()).isEmpty()) {
+            teamMemberRepository.save(new TeamMember(team, user, isLead));
+        }
     }
 
     private Category seedCategory(String name, String desc, Department dept, TicketPriority priority) {
@@ -181,10 +190,10 @@ public class DataSeeder implements ApplicationRunner {
     }
 
     private void seedSampleTickets(User admin, User managerIt, User techJohn, User techSarah, User techAlex, User techEmma, User techMichael,
-                                  User customerAlice, User customerBob, User customerCharlie,
-                                  Category catHardware, Category catNetwork, Category catCloud, Category catSoftware,
-                                  Category catAccess, Category catBilling, Category catBug,
-                                  Team cloudTeam, Team helpdeskTeam, Team opsTeam, Team appTeam) {
+                                   User customerAlice, User customerBob, User customerCharlie,
+                                   Category catHardware, Category catNetwork, Category catCloud, Category catSoftware,
+                                   Category catAccess, Category catBilling, Category catBug,
+                                   Team cloudTeam, Team helpdeskTeam, Team opsTeam, Team appTeam) {
         OffsetDateTime now = OffsetDateTime.now();
 
         createTicket("TICK-1001", "Production API gateway latency spike above 2000ms", "Multiple microservices reporting timeout on auth routes. Urgent investigation needed.", catCloud, TicketPriority.CRITICAL, TicketStatus.IN_PROGRESS, customerAlice, techMichael, appTeam, now.plusHours(3), now.minusHours(1));
@@ -234,7 +243,6 @@ public class DataSeeder implements ApplicationRunner {
         }
         Ticket saved = ticketRepository.save(t);
 
-        // Add sample comment
         if (assignee != null) {
             commentRepository.save(new TicketComment(saved, assignee, "Investigating this ticket. Initial diagnostic underway.", false));
         }

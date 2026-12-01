@@ -3,7 +3,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useNotifications } from '../../context/NotificationContext';
 import { authService } from '../../services/authService';
 import { RoleBadge } from '../../components/RoleBadge';
-import { User as UserIcon, Lock, CheckCircle2 } from 'lucide-react';
+import { Lock } from 'lucide-react';
 
 export const UserProfilePage: React.FC = () => {
   const { user, updateUser } = useAuth();
@@ -12,7 +12,7 @@ export const UserProfilePage: React.FC = () => {
   // Profile form
   const [fullName, setFullName] = useState(user?.fullName || '');
   const [phone, setPhone] = useState(user?.phone || '');
-  const [avatarUrl, setAvatarUrl] = useState(user?.avatarUrl || '');
+  const [avatarUrl] = useState(user?.avatarUrl || '');
   const [savingProfile, setSavingProfile] = useState(false);
 
   // Password form

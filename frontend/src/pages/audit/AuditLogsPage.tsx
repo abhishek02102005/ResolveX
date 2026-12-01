@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { userService } from '../../services/userService';
 import { AuditLog, PagedResponse } from '../../types';
-import { FileText, Shield, Clock, Search, ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 
 export const AuditLogsPage: React.FC = () => {
   const [logsData, setLogsData] = useState<PagedResponse<AuditLog>>({

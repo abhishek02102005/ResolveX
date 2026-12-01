@@ -2,6 +2,7 @@ package com.resolvex.controller;
 
 import com.resolvex.dto.ApiResponse;
 import com.resolvex.dto.AuthDtos;
+import com.resolvex.dto.CategoryDto;
 import com.resolvex.entity.Category;
 import com.resolvex.entity.Department;
 import com.resolvex.repository.CategoryRepository;
@@ -10,13 +11,17 @@ import com.resolvex.service.TeamService;
 import com.resolvex.service.UserService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/api")
@@ -40,10 +45,38 @@ public class UserController {
         return ResponseEntity.ok(ApiResponse.success(userService.getAllUsers()));
     }
 
+    @PostMapping("/users")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Provision a new staff or customer user account (Admin only)")
+    public ResponseEntity<ApiResponse<AuthDtos.UserDto>> createUser(
+            @Valid @RequestBody AuthDtos.AdminCreateUserRequest request,
+            @AuthenticationPrincipal UserPrincipal currentUser) {
+        AuthDtos.UserDto created = userService.createUserByAdmin(request, currentUser.getId());
+        return ResponseEntity.ok(ApiResponse.success("User account created", created));
+    }
+
     @GetMapping("/users/{id}")
-    @Operation(summary = "Get user by ID")
-    public ResponseEntity<ApiResponse<AuthDtos.UserDto>> getUserById(@PathVariable Long id) {
+    @Operation(summary = "Get user by ID (Admin, Manager, or own profile)")
+    public ResponseEntity<ApiResponse<AuthDtos.UserDto>> getUserById(
+            @PathVariable Long id,
+            @AuthenticationPrincipal UserPrincipal currentUser) {
+        boolean isPrivileged = "ADMIN".equalsIgnoreCase(currentUser.getRole())
+                || "MANAGER".equalsIgnoreCase(currentUser.getRole());
+        if (!isPrivileged && !currentUser.getId().equals(id)) {
+            throw new AccessDeniedException("You are not authorized to view another user's profile");
+        }
         return ResponseEntity.ok(ApiResponse.success(userService.getUserById(id)));
+    }
+
+    @PatchMapping("/users/{id}/role")
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Update user role and department assignment (Admin only)")
+    public ResponseEntity<ApiResponse<AuthDtos.UserDto>> updateUserRole(
+            @PathVariable Long id,
+            @Valid @RequestBody AuthDtos.UpdateUserRoleRequest request,
+            @AuthenticationPrincipal UserPrincipal currentUser) {
+        AuthDtos.UserDto updated = userService.updateUserRole(id, request, currentUser.getId());
+        return ResponseEntity.ok(ApiResponse.success("User role updated", updated));
     }
 
     @PatchMapping("/users/{id}/toggle-active")
@@ -70,23 +103,25 @@ public class UserController {
 
     @PostMapping("/teams")
     @PreAuthorize("hasRole('ADMIN')")
-    @Operation(summary = "Create a team")
+    @Operation(summary = "Create a team (Admin only)")
     public ResponseEntity<ApiResponse<Map<String, Object>>> createTeam(@RequestBody Map<String, Object> body) {
         String name = (String) body.get("name");
-        Long deptId = body.get("departmentId") != null ? Long.valueOf(body.get("departmentId").toString()) : null;
+        Long deptId = body.get("departmentId") != null && !body.get("departmentId").toString().isBlank()
+                ? Long.valueOf(body.get("departmentId").toString()) : null;
         String desc = (String) body.get("description");
         return ResponseEntity.ok(ApiResponse.success("Team created", teamService.createTeam(name, deptId, desc)));
     }
 
     @GetMapping("/teams/{teamId}/members")
-    @Operation(summary = "Get team members")
+    @PreAuthorize("hasAnyRole('ADMIN', 'MANAGER', 'EMPLOYEE')")
+    @Operation(summary = "Get team members (Staff only)")
     public ResponseEntity<ApiResponse<List<Map<String, Object>>>> getTeamMembers(@PathVariable Long teamId) {
         return ResponseEntity.ok(ApiResponse.success(teamService.getTeamMembers(teamId)));
     }
 
     @PostMapping("/teams/{teamId}/members")
     @PreAuthorize("hasAnyRole('ADMIN', 'MANAGER')")
-    @Operation(summary = "Add member to team")
+    @Operation(summary = "Add staff member to team")
     public ResponseEntity<ApiResponse<String>> addTeamMember(
             @PathVariable Long teamId,
             @RequestBody Map<String, Object> body) {
@@ -105,8 +140,24 @@ public class UserController {
     }
 
     @GetMapping("/categories")
+    @Transactional(readOnly = true)
     @Operation(summary = "Get active ticket categories")
-    public ResponseEntity<ApiResponse<List<Category>>> getCategories() {
-        return ResponseEntity.ok(ApiResponse.success(categoryRepository.findByActiveTrue()));
+    public ResponseEntity<ApiResponse<List<CategoryDto>>> getCategories() {
+        List<CategoryDto> dtos = categoryRepository.findByActiveTrue().stream().map(this::toCategoryDto).collect(Collectors.toList());
+        return ResponseEntity.ok(ApiResponse.success(dtos));
+    }
+
+    private CategoryDto toCategoryDto(Category c) {
+        CategoryDto dto = new CategoryDto();
+        dto.setId(c.getId());
+        dto.setName(c.getName());
+        dto.setDescription(c.getDescription());
+        if (c.getDepartment() != null) {
+            dto.setDepartmentId(c.getDepartment().getId());
+            dto.setDepartmentName(c.getDepartment().getName());
+        }
+        dto.setDefaultPriority(c.getDefaultPriority());
+        dto.setActive(c.getActive());
+        return dto;
     }
 }

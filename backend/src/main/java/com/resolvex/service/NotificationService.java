@@ -13,6 +13,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -36,15 +37,17 @@ public class NotificationService {
     @Transactional
     public NotificationDto createAndSendNotification(User user, String title, String message,
                                                      NotificationType type, Long referenceId, String referenceType) {
+        if (user == null) {
+            return null;
+        }
         Notification notification = new Notification(user, title, message, type, referenceId, referenceType);
         Notification saved = notificationRepository.save(notification);
 
         NotificationDto dto = toDto(saved);
 
-        // Send via WebSocket to user specific channel and global broadcast
+        // Dispatch strictly to the target user's private notification channel (never broadcast globally)
         try {
             messagingTemplate.convertAndSend("/topic/notifications/" + user.getId(), dto);
-            messagingTemplate.convertAndSend("/topic/notifications", dto);
         } catch (Exception e) {
             logger.warn("Could not dispatch WebSocket notification (fallback to DB only): {}", e.getMessage());
         }
@@ -77,10 +80,11 @@ public class NotificationService {
     public void markAsRead(Long notificationId, Long userId) {
         Notification notification = notificationRepository.findById(notificationId)
                 .orElseThrow(() -> new ResourceNotFoundException("Notification", "id", notificationId));
-        if (notification.getUser().getId().equals(userId)) {
-            notification.setIsRead(true);
-            notificationRepository.save(notification);
+        if (!notification.getUser().getId().equals(userId)) {
+            throw new AccessDeniedException("You are not authorized to modify another user's notification");
         }
+        notification.setIsRead(true);
+        notificationRepository.save(notification);
     }
 
     @Transactional

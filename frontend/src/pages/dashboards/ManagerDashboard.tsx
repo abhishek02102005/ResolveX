@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { dashboardService } from '../../services/dashboardService';
 import { ManagerDashboardData } from '../../types';
-import { Ticket, Users, AlertTriangle, CheckCircle2, ShieldCheck, ArrowRight } from 'lucide-react';
+import { Ticket, Users, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, Cell } from 'recharts';
 import { Link } from 'react-router-dom';
 

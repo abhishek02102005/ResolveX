@@ -5,7 +5,7 @@ import { userService } from '../../services/userService';
 import { aiService } from '../../services/aiService';
 import { useNotifications } from '../../context/NotificationContext';
 import { Category, Team, TicketPriority, AiAnalysisResult } from '../../types';
-import { Sparkles, ArrowRight, Check, AlertCircle, BookOpen } from 'lucide-react';
+import { Sparkles, ArrowRight, Check, BookOpen } from 'lucide-react';
 
 export const CreateTicket: React.FC = () => {
   const [title, setTitle] = useState('');

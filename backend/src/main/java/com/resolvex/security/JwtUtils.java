@@ -3,35 +3,94 @@ package com.resolvex.security;
 import io.jsonwebtoken.*;
 import io.jsonwebtoken.io.Decoders;
 import io.jsonwebtoken.security.Keys;
+import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 
 import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Date;
 
 @Component
 public class JwtUtils {
 
     private static final Logger logger = LoggerFactory.getLogger(JwtUtils.class);
+    private static final int MIN_SECRET_BYTES = 32;
 
-    @Value("${app.jwt.secret:404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970}")
+    @Value("${app.jwt.secret:}")
     private String jwtSecret;
 
     @Value("${app.jwt.expiration-ms:86400000}")
-    private int jwtExpirationMs;
+    private long jwtExpirationMs;
+
+    private Environment environment;
+    private SecretKey signingKey;
+
+    public JwtUtils() {
+    }
+
+    @Autowired
+    public JwtUtils(Environment environment) {
+        this.environment = environment;
+    }
+
+    @PostConstruct
+    public void init() {
+        boolean isDevOrTestProfile = isLocalOrTestProfile();
+
+        if (!StringUtils.hasText(jwtSecret)) {
+            if (isDevOrTestProfile) {
+                this.signingKey = Jwts.SIG.HS256.key().build();
+                logger.warn("JWT_SECRET is not set; generated an ephemeral in-memory 256-bit HS256 key for local/test usage only.");
+                return;
+            }
+            throw new IllegalStateException(
+                    "Security configuration error: JWT_SECRET environment variable must be set (minimum 32 bytes) when running outside local/test profiles."
+            );
+        }
+
+        byte[] keyBytes = decodeSecretBytes(jwtSecret.trim());
+        if (keyBytes.length < MIN_SECRET_BYTES) {
+            throw new IllegalStateException(
+                    "Security configuration error: JWT_SECRET is too short (" + keyBytes.length + " bytes). Minimum 32 bytes (256 bits) required."
+            );
+        }
+
+        this.signingKey = Keys.hmacShaKeyFor(keyBytes);
+    }
+
+    private boolean isLocalOrTestProfile() {
+        if (environment == null) {
+            return false;
+        }
+        return Arrays.stream(environment.getActiveProfiles())
+                .anyMatch(p -> "local".equalsIgnoreCase(p) || "test".equalsIgnoreCase(p));
+    }
+
+    private byte[] decodeSecretBytes(String secret) {
+        try {
+            byte[] decoded = Decoders.BASE64.decode(secret);
+            if (decoded.length >= MIN_SECRET_BYTES) {
+                return decoded;
+            }
+        } catch (Exception ignored) {
+            // Fall back to raw UTF-8 bytes when secret is not Base64-encoded
+        }
+        return secret.getBytes(StandardCharsets.UTF_8);
+    }
 
     private SecretKey getSignKey() {
-        byte[] keyBytes;
-        try {
-            keyBytes = Decoders.BASE64.decode(jwtSecret);
-        } catch (Exception e) {
-            keyBytes = jwtSecret.getBytes(StandardCharsets.UTF_8);
+        if (signingKey == null) {
+            init();
         }
-        return Keys.hmacShaKeyFor(keyBytes);
+        return signingKey;
     }
 
     public String generateJwtToken(Authentication authentication) {
@@ -67,9 +126,9 @@ public class JwtUtils {
             Jwts.parser().verifyWith(getSignKey()).build().parseSignedClaims(authToken);
             return true;
         } catch (JwtException e) {
-            logger.error("Invalid JWT token: {}", e.getMessage());
+            logger.warn("Invalid JWT token: {}", e.getMessage());
         } catch (IllegalArgumentException e) {
-            logger.error("JWT claims string is empty: {}", e.getMessage());
+            logger.warn("JWT claims string is empty: {}", e.getMessage());
         }
         return false;
     }

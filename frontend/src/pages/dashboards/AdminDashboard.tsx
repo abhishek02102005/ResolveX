@@ -8,7 +8,6 @@ import {
   CheckCircle2,
   Clock,
   TrendingUp,
-  ShieldCheck,
   ArrowUpRight,
 } from 'lucide-react';
 import {

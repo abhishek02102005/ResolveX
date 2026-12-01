@@ -4,6 +4,7 @@ import com.resolvex.security.JwtUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.env.MockEnvironment;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -18,9 +19,12 @@ public class AuthenticationTest {
     @BeforeEach
     void setUp() {
         passwordEncoder = new BCryptPasswordEncoder();
-        jwtUtils = new JwtUtils();
-        ReflectionTestUtils.setField(jwtUtils, "jwtSecret", "404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970");
-        ReflectionTestUtils.setField(jwtUtils, "jwtExpirationMs", 86400000);
+        MockEnvironment testEnv = new MockEnvironment();
+        testEnv.setActiveProfiles("test");
+        jwtUtils = new JwtUtils(testEnv);
+        ReflectionTestUtils.setField(jwtUtils, "jwtSecret", "TestOnlySuperSecureSecretKeyMinimum32BytesLong!!");
+        ReflectionTestUtils.setField(jwtUtils, "jwtExpirationMs", 86400000L);
+        jwtUtils.init();
     }
 
     @Test
@@ -52,5 +56,29 @@ public class AuthenticationTest {
         String tampered = token + "xyz";
 
         assertFalse(jwtUtils.validateJwtToken(tampered));
+    }
+
+    @Test
+    @DisplayName("JWT utils must fail securely in production profile if JWT_SECRET is missing")
+    void jwtShouldFailInProdWhenSecretMissing() {
+        MockEnvironment prodEnv = new MockEnvironment();
+        prodEnv.setActiveProfiles("prod");
+        JwtUtils prodJwt = new JwtUtils(prodEnv);
+        ReflectionTestUtils.setField(prodJwt, "jwtSecret", "");
+        ReflectionTestUtils.setField(prodJwt, "jwtExpirationMs", 86400000L);
+
+        assertThrows(IllegalStateException.class, prodJwt::init);
+    }
+
+    @Test
+    @DisplayName("JWT utils must fail securely if JWT_SECRET is shorter than 32 bytes")
+    void jwtShouldFailWhenSecretTooShort() {
+        MockEnvironment prodEnv = new MockEnvironment();
+        prodEnv.setActiveProfiles("prod");
+        JwtUtils weakJwt = new JwtUtils(prodEnv);
+        ReflectionTestUtils.setField(weakJwt, "jwtSecret", "short-weak-key");
+        ReflectionTestUtils.setField(weakJwt, "jwtExpirationMs", 86400000L);
+
+        assertThrows(IllegalStateException.class, weakJwt::init);
     }
 }

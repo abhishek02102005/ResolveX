@@ -53,7 +53,7 @@ public class SlaService {
         if (baseTime == null) baseTime = OffsetDateTime.now();
 
         Optional<SlaPolicy> policyOpt = slaPolicyRepository.findByPriorityAndIsActiveTrue(priority);
-        int hours = 24; // default
+        int hours;
         if (policyOpt.isPresent()) {
             hours = policyOpt.get().getMaxResolutionHours();
         } else {
@@ -68,7 +68,7 @@ public class SlaService {
         return baseTime.plusHours(hours);
     }
 
-    @Scheduled(fixedDelay = 60000) // check every 60 seconds
+    @Scheduled(fixedDelay = 60000)
     @Transactional
     public void monitorSlaBreaches() {
         OffsetDateTime now = OffsetDateTime.now();
@@ -80,16 +80,24 @@ public class SlaService {
 
         logger.info("SLA Monitor detected {} tickets exceeding due date", overdueTickets.size());
 
-        List<User> managers = userRepository.findByRoleName(RoleName.MANAGER);
+        List<User> allManagers = userRepository.findByRoleName(RoleName.MANAGER);
 
         for (Ticket ticket : overdueTickets) {
             ticket.setIsOverdue(true);
             ticketRepository.save(ticket);
 
-            // Check if escalation already created for level 1 (idempotency guard against duplicates)
             if (!slaEscalationRepository.existsByTicketIdAndEscalationLevel(ticket.getId(), 1)) {
                 SlaPolicy policy = slaPolicyRepository.findByPriority(ticket.getPriority()).orElse(null);
-                User managerToEscalate = managers.isEmpty() ? null : managers.get(0);
+
+                Long ticketDeptId = resolveDepartmentId(ticket);
+                List<User> targetManagers = allManagers.stream()
+                        .filter(m -> ticketDeptId != null && m.getDepartment() != null && ticketDeptId.equals(m.getDepartment().getId()))
+                        .toList();
+                if (targetManagers.isEmpty()) {
+                    targetManagers = allManagers;
+                }
+
+                User managerToEscalate = targetManagers.isEmpty() ? null : targetManagers.get(0);
 
                 SlaEscalation escalation = new SlaEscalation(
                         ticket,
@@ -100,7 +108,6 @@ public class SlaService {
                 );
                 slaEscalationRepository.save(escalation);
 
-                // Notify Assigned Employee if any
                 if (ticket.getAssignedTo() != null) {
                     notificationService.createAndSendNotification(
                             ticket.getAssignedTo(),
@@ -112,8 +119,7 @@ public class SlaService {
                     );
                 }
 
-                // Notify Managers
-                for (User mgr : managers) {
+                for (User mgr : targetManagers) {
                     notificationService.createAndSendNotification(
                             mgr,
                             "Urgent SLA Escalation: " + ticket.getTicketCode(),
@@ -135,6 +141,19 @@ public class SlaService {
                 );
             }
         }
+    }
+
+    private Long resolveDepartmentId(Ticket ticket) {
+        if (ticket.getTeam() != null && ticket.getTeam().getDepartment() != null) {
+            return ticket.getTeam().getDepartment().getId();
+        }
+        if (ticket.getCategory() != null && ticket.getCategory().getDepartment() != null) {
+            return ticket.getCategory().getDepartment().getId();
+        }
+        if (ticket.getAssignedTo() != null && ticket.getAssignedTo().getDepartment() != null) {
+            return ticket.getAssignedTo().getDepartment().getId();
+        }
+        return null;
     }
 
     @Transactional(readOnly = true)

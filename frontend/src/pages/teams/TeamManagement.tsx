@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import { userService } from '../../services/userService';
+import { useAuth } from '../../context/AuthContext';
 import { useNotifications } from '../../context/NotificationContext';
 import { Team, Department, TeamMember, User } from '../../types';
-import { Layers, Plus, Users, UserPlus, Trash2, Shield } from 'lucide-react';
+import { Plus, UserPlus, Trash2, Shield } from 'lucide-react';
 import { Modal } from '../../components/Modal';
 
 export const TeamManagement: React.FC = () => {
@@ -13,7 +14,6 @@ export const TeamManagement: React.FC = () => {
   const [availableUsers, setAvailableUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Modals
   const [createTeamModalOpen, setCreateTeamModalOpen] = useState(false);
   const [teamName, setTeamName] = useState('');
   const [teamDeptId, setTeamDeptId] = useState<number | ''>('');
@@ -23,9 +23,11 @@ export const TeamManagement: React.FC = () => {
   const [selectedUserId, setSelectedUserId] = useState<number | ''>('');
   const [isTeamLead, setIsTeamLead] = useState(false);
 
+  const { user: currentUser } = useAuth();
   const { showToast } = useNotifications();
+  const isAdmin = currentUser?.role === 'ADMIN';
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     try {
       const [tList, dList, uList] = await Promise.all([
         userService.getTeams(),
@@ -34,20 +36,18 @@ export const TeamManagement: React.FC = () => {
       ]);
       setTeams(tList);
       setDepartments(dList);
-      setAvailableUsers(uList.filter((u) => u.active));
-      if (tList.length > 0 && !selectedTeam) {
-        setSelectedTeam(tList[0]);
-      }
+      setAvailableUsers(uList.filter((u) => u.active && u.role !== 'CUSTOMER'));
+      setSelectedTeam((prev) => prev || (tList.length > 0 ? tList[0] : null));
     } catch (err) {
       console.error(err);
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     loadData();
-  }, []);
+  }, [loadData]);
 
   useEffect(() => {
     if (selectedTeam) {
@@ -70,8 +70,9 @@ export const TeamManagement: React.FC = () => {
       setTeamName('');
       setTeamDesc('');
       loadData();
-    } catch (err: any) {
-      showToast('Error', err.response?.data?.message || 'Failed to create team', 'error');
+    } catch (err: unknown) {
+      const axiosErr = err as { response?: { data?: { message?: string } } };
+      showToast('Error', axiosErr.response?.data?.message || 'Failed to create team', 'error');
     }
   };
 
@@ -87,8 +88,9 @@ export const TeamManagement: React.FC = () => {
       setIsTeamLead(false);
       const updated = await userService.getTeamMembers(selectedTeam.id);
       setMembers(updated);
-    } catch (err: any) {
-      showToast('Error', err.response?.data?.message || 'Could not add member', 'error');
+    } catch (err: unknown) {
+      const axiosErr = err as { response?: { data?: { message?: string } } };
+      showToast('Error', axiosErr.response?.data?.message || 'Could not add member', 'error');
     }
   };
 
@@ -97,8 +99,8 @@ export const TeamManagement: React.FC = () => {
     try {
       await userService.removeTeamMember(selectedTeam.id, userId);
       showToast('Member Removed', 'User removed from team roster', 'info');
-      setMembers(members.filter((m) => m.userId !== userId));
-    } catch (err: any) {
+      setMembers((prev) => prev.filter((m) => m.userId !== userId));
+    } catch {
       showToast('Error', 'Failed to remove member', 'error');
     }
   };
@@ -115,19 +117,20 @@ export const TeamManagement: React.FC = () => {
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Team Operations & Pods</h1>
+          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Team Operations &amp; Pods</h1>
           <p className="text-xs text-slate-500 mt-1">Configure support departments, technical pods, and agent memberships</p>
         </div>
-        <button
-          onClick={() => setCreateTeamModalOpen(true)}
-          className="inline-flex items-center px-4 py-2.5 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 shadow-sm"
-        >
-          <Plus className="w-4 h-4 mr-1.5" /> New Team Pod
-        </button>
+        {isAdmin && (
+          <button
+            onClick={() => setCreateTeamModalOpen(true)}
+            className="inline-flex items-center px-4 py-2.5 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 shadow-sm"
+          >
+            <Plus className="w-4 h-4 mr-1.5" /> New Team Pod
+          </button>
+        )}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Teams List */}
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 space-y-2">
           <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider px-2 mb-2">Technical Pods</h3>
           {teams.map((t) => (
@@ -151,7 +154,6 @@ export const TeamManagement: React.FC = () => {
           ))}
         </div>
 
-        {/* Selected Team Members */}
         <div className="lg:col-span-2 bg-white rounded-xl border border-slate-200 shadow-sm p-6">
           {selectedTeam ? (
             <div className="space-y-6">
@@ -170,7 +172,7 @@ export const TeamManagement: React.FC = () => {
 
               <div>
                 <h4 className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">
-                  Roster & Pod Leads ({members.length})
+                  Roster &amp; Pod Leads ({members.length})
                 </h4>
 
                 {members.length === 0 ? (
@@ -222,7 +224,6 @@ export const TeamManagement: React.FC = () => {
         </div>
       </div>
 
-      {/* Create Team Modal */}
       <Modal isOpen={createTeamModalOpen} onClose={() => setCreateTeamModalOpen(false)} title="Create Technical Pod">
         <form onSubmit={handleCreateTeam} className="space-y-4">
           <div>
@@ -288,12 +289,11 @@ export const TeamManagement: React.FC = () => {
         </form>
       </Modal>
 
-      {/* Add Member Modal */}
       <Modal isOpen={addMemberModalOpen} onClose={() => setAddMemberModalOpen(false)} title="Add Member to Pod">
         <form onSubmit={handleAddMember} className="space-y-4">
           <div>
             <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
-              Select User *
+              Select Staff User *
             </label>
             <select
               required

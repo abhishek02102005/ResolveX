@@ -17,7 +17,7 @@ export const NotificationsPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [filterUnread, setFilterUnread] = useState(false);
 
-  const { markAsRead, markAllAsRead, refreshNotifications } = useNotifications();
+  const { markAsRead, markAllAsRead } = useNotifications();
   const navigate = useNavigate();
 
   const loadNotifications = async (page = 0) => {

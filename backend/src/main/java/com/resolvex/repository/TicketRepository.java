@@ -18,6 +18,7 @@ import java.util.Optional;
 @Repository
 public interface TicketRepository extends JpaRepository<Ticket, Long>, JpaSpecificationExecutor<Ticket> {
     Optional<Ticket> findByTicketCode(String ticketCode);
+    boolean existsByTicketCode(String ticketCode);
 
     Page<Ticket> findByCreatedById(Long createdById, Pageable pageable);
     Page<Ticket> findByAssignedToId(Long assignedToId, Pageable pageable);
@@ -33,6 +34,18 @@ public interface TicketRepository extends JpaRepository<Ticket, Long>, JpaSpecif
     @Query("SELECT COUNT(t) FROM Ticket t WHERE t.assignedTo.id = :userId AND t.status NOT IN ('RESOLVED', 'CLOSED')")
     long countActiveTicketsByAssignedTo(@Param("userId") Long userId);
 
+    @Query("SELECT COUNT(t) FROM Ticket t WHERE t.assignedTo.id = :userId AND t.status = :status")
+    long countByAssignedToIdAndStatus(@Param("userId") Long userId, @Param("status") TicketStatus status);
+
+    @Query("SELECT COUNT(t) FROM Ticket t WHERE t.assignedTo.id = :userId AND t.status IN ('RESOLVED', 'CLOSED')")
+    long countResolvedTicketsByAssignedToId(@Param("userId") Long userId);
+
+    @Query("SELECT COUNT(t) FROM Ticket t WHERE t.assignedTo.id = :userId AND t.isOverdue = true AND t.status NOT IN ('RESOLVED', 'CLOSED')")
+    long countActiveOverdueTicketsByAssignedToId(@Param("userId") Long userId);
+
+    @Query("SELECT t FROM Ticket t WHERE t.assignedTo.id = :userId AND t.status NOT IN ('RESOLVED', 'CLOSED') AND t.dueDate IS NOT NULL ORDER BY t.dueDate ASC")
+    List<Ticket> findUpcomingDeadlinesByAssignedToId(@Param("userId") Long userId, Pageable pageable);
+
     @Query("SELECT COUNT(t) FROM Ticket t WHERE t.team.id = :teamId AND t.status NOT IN ('RESOLVED', 'CLOSED')")
     long countActiveTicketsByTeam(@Param("teamId") Long teamId);
 
@@ -47,6 +60,11 @@ public interface TicketRepository extends JpaRepository<Ticket, Long>, JpaSpecif
 
     @Query("SELECT t FROM Ticket t WHERE t.status NOT IN ('RESOLVED', 'CLOSED') AND t.dueDate IS NOT NULL AND t.dueDate < :now AND (t.isOverdue IS NULL OR t.isOverdue = false)")
     List<Ticket> findUnflaggedOverdueTickets(@Param("now") OffsetDateTime now);
+
+    // Department-scoped queries for Manager dashboard
+    @Query("SELECT t FROM Ticket t LEFT JOIN t.category c LEFT JOIN t.team tm LEFT JOIN t.assignedTo a " +
+           "WHERE (c.department.id = :deptId OR tm.department.id = :deptId OR a.department.id = :deptId)")
+    List<Ticket> findAllByDepartmentScope(@Param("deptId") Long deptId);
 
     @Query("SELECT t.status, COUNT(t) FROM Ticket t GROUP BY t.status")
     List<Object[]> countGroupedByStatus();

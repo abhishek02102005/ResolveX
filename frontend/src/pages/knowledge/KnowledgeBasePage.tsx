@@ -1,10 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import { knowledgeService } from '../../services/knowledgeService';
 import { userService } from '../../services/userService';
 import { useAuth } from '../../context/AuthContext';
 import { useNotifications } from '../../context/NotificationContext';
 import { KnowledgeArticle, Category, PagedResponse } from '../../types';
-import { Search, BookOpen, Plus, Eye, Tag, Calendar, User as UserIcon } from 'lucide-react';
+import { Search, BookOpen, Plus, Eye, Edit2 } from 'lucide-react';
 import { Modal } from '../../components/Modal';
 
 export const KnowledgeBasePage: React.FC = () => {
@@ -13,24 +13,25 @@ export const KnowledgeBasePage: React.FC = () => {
   const [search, setSearch] = useState('');
   const [selectedArticle, setSelectedArticle] = useState<KnowledgeArticle | null>(null);
   const [articleModalOpen, setArticleModalOpen] = useState(false);
-  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [editorModalOpen, setEditorModalOpen] = useState(false);
+  const [editingArticleId, setEditingArticleId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
 
-  // Create article form
-  const [newTitle, setNewTitle] = useState('');
-  const [newContent, setNewContent] = useState('');
-  const [newSummary, setNewSummary] = useState('');
-  const [newCategoryId, setNewCategoryId] = useState<number | ''>('');
-  const [newTags, setNewTags] = useState('');
+  const [formTitle, setFormTitle] = useState('');
+  const [formContent, setFormContent] = useState('');
+  const [formSummary, setFormSummary] = useState('');
+  const [formCategoryId, setFormCategoryId] = useState<number | ''>('');
+  const [formTags, setFormTags] = useState('');
 
   const { user } = useAuth();
   const { showToast } = useNotifications();
   const canPublish = user?.role === 'ADMIN' || user?.role === 'MANAGER';
 
-  const loadArticles = async () => {
+  const loadArticles = useCallback(async (query?: string) => {
     try {
-      if (search.trim()) {
-        const results = await knowledgeService.searchArticles(search.trim());
+      const q = (query ?? search).trim();
+      if (q) {
+        const results = await knowledgeService.searchArticles(q);
         setArticlesData({
           content: results,
           page: 0,
@@ -48,16 +49,16 @@ export const KnowledgeBasePage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [search]);
 
   useEffect(() => {
-    userService.getCategories().then(setCategories);
-    loadArticles();
-  }, []);
+    userService.getCategories().then(setCategories).catch(console.error);
+    loadArticles('');
+  }, [loadArticles]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    loadArticles();
+    loadArticles(search);
   };
 
   const handleReadArticle = async (id: number) => {
@@ -65,32 +66,57 @@ export const KnowledgeBasePage: React.FC = () => {
       const art = await knowledgeService.getArticleById(id);
       setSelectedArticle(art);
       setArticleModalOpen(true);
-    } catch (err) {
+    } catch {
       showToast('Error', 'Failed to load article content', 'error');
     }
   };
 
-  const handleCreateArticle = async (e: React.FormEvent) => {
+  const openCreateModal = () => {
+    setEditingArticleId(null);
+    setFormTitle('');
+    setFormContent('');
+    setFormSummary('');
+    setFormCategoryId('');
+    setFormTags('');
+    setEditorModalOpen(true);
+  };
+
+  const openEditModal = (art: KnowledgeArticle) => {
+    setEditingArticleId(art.id);
+    setFormTitle(art.title);
+    setFormContent(art.content);
+    setFormSummary(art.summary || '');
+    setFormCategoryId(art.categoryId || '');
+    setFormTags(art.tags || '');
+    setArticleModalOpen(false);
+    setEditorModalOpen(true);
+  };
+
+  const handleSaveArticle = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newTitle.trim() || !newContent.trim()) return;
+    if (!formTitle.trim() || !formContent.trim()) return;
+
+    const payload = {
+      title: formTitle.trim(),
+      content: formContent.trim(),
+      summary: formSummary.trim(),
+      categoryId: formCategoryId ? Number(formCategoryId) : undefined,
+      tags: formTags.trim(),
+    };
 
     try {
-      await knowledgeService.createArticle({
-        title: newTitle.trim(),
-        content: newContent.trim(),
-        summary: newSummary.trim(),
-        categoryId: newCategoryId ? Number(newCategoryId) : undefined,
-        tags: newTags.trim(),
-      });
-      showToast('Article Published', 'New knowledge article is now accessible', 'success');
-      setCreateModalOpen(false);
-      setNewTitle('');
-      setNewContent('');
-      setNewSummary('');
-      setNewTags('');
-      loadArticles();
-    } catch (err: any) {
-      showToast('Error', err.response?.data?.message || 'Failed to publish article', 'error');
+      if (editingArticleId) {
+        await knowledgeService.updateArticle(editingArticleId, payload);
+        showToast('Article Updated', 'Knowledge article changes saved', 'success');
+      } else {
+        await knowledgeService.createArticle(payload);
+        showToast('Article Published', 'New knowledge article is now accessible', 'success');
+      }
+      setEditorModalOpen(false);
+      loadArticles(search);
+    } catch (err: unknown) {
+      const axiosErr = err as { response?: { data?: { message?: string } } };
+      showToast('Error', axiosErr.response?.data?.message || 'Failed to save article', 'error');
     }
   };
 
@@ -103,7 +129,7 @@ export const KnowledgeBasePage: React.FC = () => {
         </div>
         {canPublish && (
           <button
-            onClick={() => setCreateModalOpen(true)}
+            onClick={openCreateModal}
             className="inline-flex items-center px-4 py-2.5 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 shadow-sm"
           >
             <Plus className="w-4 h-4 mr-1.5" /> Publish New Article
@@ -111,7 +137,6 @@ export const KnowledgeBasePage: React.FC = () => {
         )}
       </div>
 
-      {/* Search Header */}
       <div className="p-6 bg-gradient-to-r from-indigo-900 to-slate-900 rounded-2xl text-white shadow-md">
         <h2 className="text-lg font-bold">How can we help resolve your issue today?</h2>
         <p className="text-xs text-indigo-200 mt-1 mb-4">Search our verified troubleshooting repository</p>
@@ -127,7 +152,6 @@ export const KnowledgeBasePage: React.FC = () => {
         </form>
       </div>
 
-      {/* Articles Grid */}
       {loading ? (
         <div className="flex items-center justify-center h-64">
           <div className="w-8 h-8 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin"></div>
@@ -170,7 +194,6 @@ export const KnowledgeBasePage: React.FC = () => {
         </div>
       )}
 
-      {/* Read Article Modal */}
       <Modal
         isOpen={articleModalOpen}
         onClose={() => setArticleModalOpen(false)}
@@ -179,12 +202,22 @@ export const KnowledgeBasePage: React.FC = () => {
       >
         {selectedArticle && (
           <div className="space-y-4">
-            <div className="flex items-center space-x-3 text-xs text-slate-500 pb-3 border-b border-slate-100">
-              <span className="font-semibold text-indigo-600">{selectedArticle.categoryName}</span>
-              <span>•</span>
-              <span>Author: {selectedArticle.authorName}</span>
-              <span>•</span>
-              <span>Published: {new Date(selectedArticle.createdAt).toLocaleDateString()}</span>
+            <div className="flex items-center justify-between text-xs text-slate-500 pb-3 border-b border-slate-100">
+              <div className="flex items-center space-x-3">
+                <span className="font-semibold text-indigo-600">{selectedArticle.categoryName}</span>
+                <span>•</span>
+                <span>Author: {selectedArticle.authorName}</span>
+                <span>•</span>
+                <span>Published: {new Date(selectedArticle.createdAt).toLocaleDateString()}</span>
+              </div>
+              {canPublish && (
+                <button
+                  onClick={() => openEditModal(selectedArticle)}
+                  className="px-2.5 py-1 text-xs font-semibold text-indigo-600 border border-indigo-200 rounded-md hover:bg-indigo-50 inline-flex items-center"
+                >
+                  <Edit2 className="w-3 h-3 mr-1" /> Edit
+                </button>
+              )}
             </div>
 
             <div className="text-sm text-slate-800 leading-relaxed whitespace-pre-wrap">
@@ -204,9 +237,13 @@ export const KnowledgeBasePage: React.FC = () => {
         )}
       </Modal>
 
-      {/* Publish Article Modal */}
-      <Modal isOpen={createModalOpen} onClose={() => setCreateModalOpen(false)} title="Publish Knowledge Article" maxWidth="max-w-2xl">
-        <form onSubmit={handleCreateArticle} className="space-y-4">
+      <Modal
+        isOpen={editorModalOpen}
+        onClose={() => setEditorModalOpen(false)}
+        title={editingArticleId ? 'Edit Knowledge Article' : 'Publish Knowledge Article'}
+        maxWidth="max-w-2xl"
+      >
+        <form onSubmit={handleSaveArticle} className="space-y-4">
           <div>
             <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
               Article Title *
@@ -214,8 +251,8 @@ export const KnowledgeBasePage: React.FC = () => {
             <input
               type="text"
               required
-              value={newTitle}
-              onChange={(e) => setNewTitle(e.target.value)}
+              value={formTitle}
+              onChange={(e) => setFormTitle(e.target.value)}
               placeholder="e.g. How to connect to Corporate VPN on Windows 11"
               className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
             />
@@ -227,8 +264,8 @@ export const KnowledgeBasePage: React.FC = () => {
                 Category
               </label>
               <select
-                value={newCategoryId}
-                onChange={(e) => setNewCategoryId(e.target.value ? Number(e.target.value) : '')}
+                value={formCategoryId}
+                onChange={(e) => setFormCategoryId(e.target.value ? Number(e.target.value) : '')}
                 className="w-full px-3.5 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
               >
                 <option value="">General</option>
@@ -245,8 +282,8 @@ export const KnowledgeBasePage: React.FC = () => {
               </label>
               <input
                 type="text"
-                value={newTags}
-                onChange={(e) => setNewTags(e.target.value)}
+                value={formTags}
+                onChange={(e) => setFormTags(e.target.value)}
                 placeholder="vpn, windows, remote"
                 className="w-full px-3.5 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
               />
@@ -259,8 +296,8 @@ export const KnowledgeBasePage: React.FC = () => {
             </label>
             <input
               type="text"
-              value={newSummary}
-              onChange={(e) => setNewSummary(e.target.value)}
+              value={formSummary}
+              onChange={(e) => setFormSummary(e.target.value)}
               placeholder="Brief 1-line overview of the resolution steps..."
               className="w-full px-3.5 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
             />
@@ -268,13 +305,13 @@ export const KnowledgeBasePage: React.FC = () => {
 
           <div>
             <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
-              Full Content & Resolution Steps *
+              Full Content &amp; Resolution Steps *
             </label>
             <textarea
               required
               rows={8}
-              value={newContent}
-              onChange={(e) => setNewContent(e.target.value)}
+              value={formContent}
+              onChange={(e) => setFormContent(e.target.value)}
               placeholder="Detailed step-by-step resolution walkthrough..."
               className="w-full px-3.5 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/20 font-mono"
             />
@@ -283,7 +320,7 @@ export const KnowledgeBasePage: React.FC = () => {
           <div className="flex justify-end space-x-2 pt-2">
             <button
               type="button"
-              onClick={() => setCreateModalOpen(false)}
+              onClick={() => setEditorModalOpen(false)}
               className="px-4 py-2 text-xs font-medium text-slate-600 bg-slate-100 rounded-lg hover:bg-slate-200"
             >
               Cancel
@@ -292,7 +329,7 @@ export const KnowledgeBasePage: React.FC = () => {
               type="submit"
               className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg"
             >
-              Publish Article
+              {editingArticleId ? 'Save Changes' : 'Publish Article'}
             </button>
           </div>
         </form>

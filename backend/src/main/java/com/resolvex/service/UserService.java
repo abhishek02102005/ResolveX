@@ -1,6 +1,5 @@
 package com.resolvex.service;
 
-import com.resolvex.dto.ApiResponse;
 import com.resolvex.dto.AuthDtos;
 import com.resolvex.entity.Department;
 import com.resolvex.entity.Role;
@@ -69,54 +68,125 @@ public class UserService {
         return new AuthDtos.AuthResponse(jwt, toDto(user));
     }
 
+    /**
+     * Public self-registration endpoint.
+     * Security guarantee: always provisions a CUSTOMER account regardless of any client input.
+     */
     @Transactional
     public AuthDtos.AuthResponse register(AuthDtos.RegisterRequest request) {
-        if (userRepository.existsByUsername(request.getUsername().trim())) {
+        String normalizedUsername = request.getUsername().trim();
+        String normalizedEmail = request.getEmail().trim().toLowerCase();
+
+        if (userRepository.existsByUsername(normalizedUsername)) {
             throw new BadRequestException("Username is already taken!");
         }
 
-        if (userRepository.existsByEmail(request.getEmail().trim())) {
+        if (userRepository.existsByEmail(normalizedEmail)) {
             throw new BadRequestException("Email is already registered!");
         }
 
-        RoleName roleName = RoleName.CUSTOMER;
-        if (request.getRole() != null) {
-            try {
-                roleName = RoleName.valueOf(request.getRole().toUpperCase());
-            } catch (IllegalArgumentException e) {
-                roleName = RoleName.CUSTOMER;
-            }
-        }
-
-        Role role = roleRepository.findByName(roleName)
+        Role customerRole = roleRepository.findByName(RoleName.CUSTOMER)
                 .orElseGet(() -> roleRepository.save(new Role(RoleName.CUSTOMER, "End-user customer role")));
 
         User user = new User(
-                request.getUsername().trim(),
-                request.getEmail().trim().toLowerCase(),
+                normalizedUsername,
+                normalizedEmail,
+                passwordEncoder.encode(request.getPassword()),
+                request.getFullName().trim(),
+                customerRole
+        );
+        user.setPhone(request.getPhone() != null ? request.getPhone().trim() : null);
+
+        User saved = userRepository.save(user);
+
+        Authentication authentication = authenticationManager.authenticate(
+                new UsernamePasswordAuthenticationToken(saved.getUsername(), request.getPassword())
+        );
+        SecurityContextHolder.getContext().setAuthentication(authentication);
+        String jwt = jwtUtils.generateJwtToken(authentication);
+
+        auditService.logAction(saved, saved.getUsername(), "REGISTER", "USER", saved.getId(),
+                "Public customer account registered", "API");
+
+        return new AuthDtos.AuthResponse(jwt, toDto(saved));
+    }
+
+    /**
+     * Admin-only endpoint to provision staff accounts (ADMIN, MANAGER, EMPLOYEE) or CUSTOMER accounts.
+     */
+    @Transactional
+    public AuthDtos.UserDto createUserByAdmin(AuthDtos.AdminCreateUserRequest request, Long adminUserId) {
+        String normalizedUsername = request.getUsername().trim();
+        String normalizedEmail = request.getEmail().trim().toLowerCase();
+
+        if (userRepository.existsByUsername(normalizedUsername)) {
+            throw new BadRequestException("Username is already taken!");
+        }
+        if (userRepository.existsByEmail(normalizedEmail)) {
+            throw new BadRequestException("Email is already registered!");
+        }
+
+        RoleName roleName = parseRoleName(request.getRole());
+        Role role = roleRepository.findByName(roleName)
+                .orElseGet(() -> roleRepository.save(new Role(roleName, roleName.name() + " role")));
+
+        User user = new User(
+                normalizedUsername,
+                normalizedEmail,
                 passwordEncoder.encode(request.getPassword()),
                 request.getFullName().trim(),
                 role
         );
-        user.setPhone(request.getPhone());
+        user.setPhone(request.getPhone() != null ? request.getPhone().trim() : null);
 
         if (request.getDepartmentId() != null) {
-            Department dept = departmentRepository.findById(request.getDepartmentId()).orElse(null);
+            Department dept = departmentRepository.findById(request.getDepartmentId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Department", "id", request.getDepartmentId()));
             user.setDepartment(dept);
         }
 
         User saved = userRepository.save(user);
 
-        // Auto authenticate and generate token
-        Authentication authentication = authenticationManager.authenticate(
-                new UsernamePasswordAuthenticationToken(user.getUsername(), request.getPassword())
-        );
-        SecurityContextHolder.getContext().setAuthentication(authentication);
-        String jwt = jwtUtils.generateJwtToken(authentication);
+        User admin = userRepository.findById(adminUserId).orElse(null);
+        auditService.logAction(admin, admin != null ? admin.getUsername() : "ADMIN",
+                "ADMIN_CREATE_USER", "USER", saved.getId(),
+                "Provisioned " + roleName + " user @" + saved.getUsername(), "API");
 
-        auditService.logAction(saved, saved.getUsername(), "REGISTER", "USER", saved.getId(), "User registered account", "API");
+        return toDto(saved);
+    }
 
-        return new AuthDtos.AuthResponse(jwt, toDto(saved));
+    @Transactional
+    public AuthDtos.UserDto updateUserRole(Long userId, AuthDtos.UpdateUserRoleRequest request, Long adminUserId) {
+        if (userId.equals(adminUserId)) {
+            throw new BadRequestException("Administrators cannot modify their own role");
+        }
+
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("User", "id", userId));
+
+        RoleName targetRoleName = parseRoleName(request.getRole());
+        Role targetRole = roleRepository.findByName(targetRoleName)
+                .orElseGet(() -> roleRepository.save(new Role(targetRoleName, targetRoleName.name() + " role")));
+
+        String oldRole = user.getRole().getName().name();
+        user.setRole(targetRole);
+
+        if (targetRoleName == RoleName.CUSTOMER) {
+            user.setDepartment(null);
+        } else if (request.getDepartmentId() != null) {
+            Department dept = departmentRepository.findById(request.getDepartmentId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Department", "id", request.getDepartmentId()));
+            user.setDepartment(dept);
+        }
+
+        User saved = userRepository.save(user);
+
+        User admin = userRepository.findById(adminUserId).orElse(null);
+        auditService.logAction(admin, admin != null ? admin.getUsername() : "ADMIN",
+                "UPDATE_USER_ROLE", "USER", saved.getId(),
+                "Changed role from " + oldRole + " to " + targetRoleName.name(), "API");
+
+        return toDto(saved);
     }
 
     @Transactional(readOnly = true)
@@ -163,6 +233,10 @@ public class UserService {
 
     @Transactional
     public AuthDtos.UserDto toggleUserActive(Long userId, Long adminUserId) {
+        if (userId.equals(adminUserId)) {
+            throw new BadRequestException("Administrators cannot deactivate their own account");
+        }
+
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User", "id", userId));
 
@@ -174,6 +248,14 @@ public class UserService {
                 user.getId(), "Set active status to " + user.getActive(), "API");
 
         return toDto(saved);
+    }
+
+    private RoleName parseRoleName(String roleStr) {
+        try {
+            return RoleName.valueOf(roleStr.trim().toUpperCase());
+        } catch (Exception e) {
+            throw new BadRequestException("Invalid role specified: " + roleStr);
+        }
     }
 
     public AuthDtos.UserDto toDto(User u) {

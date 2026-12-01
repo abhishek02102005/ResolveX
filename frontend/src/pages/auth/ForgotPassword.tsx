@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Mail, CheckCircle2, ArrowLeft } from 'lucide-react';
+import { Mail, Info, ArrowLeft } from 'lucide-react';
 
 export const ForgotPassword: React.FC = () => {
   const [email, setEmail] = useState('');
@@ -8,7 +8,7 @@ export const ForgotPassword: React.FC = () => {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (email) {
+    if (email.trim()) {
       setSubmitted(true);
     }
   };
@@ -16,18 +16,19 @@ export const ForgotPassword: React.FC = () => {
   return (
     <div>
       <div className="mb-6">
-        <h3 className="text-xl font-bold text-slate-900">Reset your password</h3>
+        <h3 className="text-xl font-bold text-slate-900">Password Recovery</h3>
         <p className="text-xs text-slate-500 mt-1">
-          Enter your registered email address and we'll send you instructions to reset your password.
+          Submit a password recovery request or view instructions for updating your credentials.
         </p>
       </div>
 
       {submitted ? (
-        <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl text-center">
-          <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto mb-2" />
-          <h4 className="text-sm font-semibold text-emerald-900">Reset Link Dispatched</h4>
-          <p className="text-xs text-emerald-700 mt-1">
-            If an account exists for <span className="font-semibold">{email}</span>, password reset instructions have been sent.
+        <div className="p-4 bg-indigo-50 border border-indigo-200 rounded-xl text-center">
+          <Info className="w-8 h-8 text-indigo-600 mx-auto mb-2" />
+          <h4 className="text-sm font-semibold text-indigo-900">Administrator Assistance Required</h4>
+          <p className="text-xs text-indigo-800 mt-1 leading-relaxed">
+            Self-service SMTP email delivery is not enabled in this local environment. Please contact your ResolveX Administrator to reset the account for{' '}
+            <span className="font-semibold">{email}</span>, or use <strong>Profile → Change Password</strong> after signing in.
           </p>
           <div className="mt-4">
             <Link
@@ -61,7 +62,7 @@ export const ForgotPassword: React.FC = () => {
             type="submit"
             className="w-full py-2.5 px-4 border border-transparent rounded-lg shadow-sm text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 transition-all"
           >
-            Send Password Reset Link
+            Request Password Reset
           </button>
 
           <div className="text-center pt-2">

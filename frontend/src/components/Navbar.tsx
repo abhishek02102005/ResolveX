@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useNotifications } from '../context/NotificationContext';
-import { Bell, Search, User as UserIcon, LogOut, Settings, Check } from 'lucide-react';
+import { Bell, Search, User as UserIcon, LogOut, Settings, Menu } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { RoleBadge } from './RoleBadge';
 
-export const Navbar: React.FC<{ onToggleSidebar?: () => void }> = () => {
+export const Navbar: React.FC<{ onToggleSidebar?: () => void }> = ({ onToggleSidebar }) => {
   const { user, logout } = useAuth();
   const { notifications, unreadCount, markAsRead, markAllAsRead } = useNotifications();
   const [showNotifications, setShowNotifications] = useState(false);
@@ -22,8 +22,18 @@ export const Navbar: React.FC<{ onToggleSidebar?: () => void }> = () => {
   };
 
   return (
-    <header className="sticky top-0 z-30 flex items-center justify-between h-16 px-6 bg-white border-b border-slate-200">
-      <div className="flex items-center flex-1 max-w-md">
+    <header className="sticky top-0 z-30 flex items-center justify-between h-16 px-4 sm:px-6 bg-white border-b border-slate-200 gap-3">
+      <div className="flex items-center flex-1 max-w-md space-x-2">
+        {onToggleSidebar && (
+          <button
+            type="button"
+            onClick={onToggleSidebar}
+            className="p-2 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 lg:hidden"
+            aria-label="Open navigation menu"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
+        )}
         <form onSubmit={handleSearchSubmit} className="relative w-full">
           <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
           <input
@@ -36,8 +46,7 @@ export const Navbar: React.FC<{ onToggleSidebar?: () => void }> = () => {
         </form>
       </div>
 
-      <div className="flex items-center space-x-4">
-        {/* Notifications Popover */}
+      <div className="flex items-center space-x-3 sm:space-x-4">
         <div className="relative">
           <button
             onClick={() => {
@@ -45,6 +54,7 @@ export const Navbar: React.FC<{ onToggleSidebar?: () => void }> = () => {
               setShowProfileMenu(false);
             }}
             className="relative p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors"
+            aria-label="Notifications"
           >
             <Bell className="w-5 h-5" />
             {unreadCount > 0 && (
@@ -56,7 +66,7 @@ export const Navbar: React.FC<{ onToggleSidebar?: () => void }> = () => {
           </button>
 
           {showNotifications && (
-            <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white rounded-xl shadow-xl border border-slate-100 py-2 z-50 animate-in fade-in zoom-in-95">
+            <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white rounded-xl shadow-xl border border-slate-100 py-2 z-50">
               <div className="flex items-center justify-between px-4 py-2 border-b border-slate-100">
                 <div className="flex items-center space-x-2">
                   <span className="text-sm font-semibold text-slate-900">Notifications</span>
@@ -117,7 +127,6 @@ export const Navbar: React.FC<{ onToggleSidebar?: () => void }> = () => {
           )}
         </div>
 
-        {/* User Profile Dropdown */}
         <div className="relative">
           <button
             onClick={() => {
@@ -138,7 +147,7 @@ export const Navbar: React.FC<{ onToggleSidebar?: () => void }> = () => {
           </button>
 
           {showProfileMenu && (
-            <div className="absolute right-0 mt-2 w-56 bg-white rounded-xl shadow-xl border border-slate-100 py-1.5 z-50 animate-in fade-in zoom-in-95">
+            <div className="absolute right-0 mt-2 w-56 bg-white rounded-xl shadow-xl border border-slate-100 py-1.5 z-50">
               <div className="px-4 py-2 border-b border-slate-100">
                 <p className="text-xs text-slate-500">Signed in as</p>
                 <p className="text-sm font-semibold text-slate-900 truncate">{user?.email}</p>

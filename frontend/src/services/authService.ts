@@ -2,12 +2,12 @@ import api from './api';
 import { ApiResponse, AuthResponse, User } from '../types';
 
 export const authService = {
-  login: async (usernameOrEmail: string, password: string):Promise<AuthResponse> => {
+  login: async (usernameOrEmail: string, password: string): Promise<AuthResponse> => {
     const res = await api.post<ApiResponse<AuthResponse>>('/auth/login', { usernameOrEmail, password });
     return res.data.data;
   },
 
-  register: async (data: { username: string; email: string; password: string; fullName: string; role?: string; phone?: string; departmentId?: number }): Promise<AuthResponse> => {
+  register: async (data: { username: string; email: string; password: string; fullName: string; phone?: string }): Promise<AuthResponse> => {
     const res = await api.post<ApiResponse<AuthResponse>>('/auth/register', data);
     return res.data.data;
   },

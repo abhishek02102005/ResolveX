@@ -5,7 +5,7 @@ import { Ticket, TicketStatus, TicketPriority, Category, PagedResponse } from '.
 import { Link, useSearchParams } from 'react-router-dom';
 import { StatusBadge } from '../../components/StatusBadge';
 import { PriorityBadge } from '../../components/PriorityBadge';
-import { Search, Filter, PlusCircle, ArrowUpDown, ChevronLeft, ChevronRight, AlertCircle } from 'lucide-react';
+import { Search, PlusCircle, ArrowUpDown, ChevronLeft, ChevronRight, AlertCircle } from 'lucide-react';
 
 export const TicketList: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();

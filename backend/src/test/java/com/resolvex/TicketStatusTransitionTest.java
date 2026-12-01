@@ -19,6 +19,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 
 import java.time.OffsetDateTime;
@@ -40,6 +41,7 @@ public class TicketStatusTransitionTest {
     @Mock private TicketHistoryRepository historyRepository;
     @Mock private TicketAttachmentRepository attachmentRepository;
     @Mock private AssignmentRepository assignmentRepository;
+    @Mock private SlaEscalationRepository slaEscalationRepository;
     @Mock private AssignmentEngine assignmentEngine;
     @Mock private SlaService slaService;
     @Mock private NotificationService notificationService;
@@ -50,16 +52,25 @@ public class TicketStatusTransitionTest {
 
     private Ticket ticket;
     private UserPrincipal adminPrincipal;
+    private UserPrincipal customerPrincipal;
     private User adminUser;
+    private User customerUser;
 
     @BeforeEach
     void setUp() {
-        Role role = new Role(RoleName.ADMIN, "Admin");
-        adminUser = new User("admin", "admin@resolvex.com", "pass", "Admin User", role);
+        Role adminRole = new Role(RoleName.ADMIN, "Admin");
+        adminUser = new User("admin", "admin@resolvex.com", "pass", "Admin User", adminRole);
         adminUser.setId(1L);
 
         adminPrincipal = new UserPrincipal(1L, "admin", "admin@resolvex.com", "Admin User", "pass",
                 "ADMIN", true, List.of(new SimpleGrantedAuthority("ROLE_ADMIN")));
+
+        Role custRole = new Role(RoleName.CUSTOMER, "Customer");
+        customerUser = new User("cust", "cust@acme.com", "pass", "Customer User", custRole);
+        customerUser.setId(2L);
+
+        customerPrincipal = new UserPrincipal(2L, "cust", "cust@acme.com", "Customer User", "pass",
+                "CUSTOMER", true, List.of(new SimpleGrantedAuthority("ROLE_CUSTOMER")));
 
         Category cat = new Category("Network", "Network issue", null, TicketPriority.HIGH);
         cat.setId(10L);
@@ -72,12 +83,12 @@ public class TicketStatusTransitionTest {
         ticket.setStatus(TicketStatus.OPEN);
         ticket.setPriority(TicketPriority.HIGH);
         ticket.setCategory(cat);
-        ticket.setCreatedBy(adminUser);
+        ticket.setCreatedBy(customerUser);
         ticket.setCreatedAt(OffsetDateTime.now());
     }
 
     @Test
-    @DisplayName("Valid transition: OPEN -> IN_PROGRESS should succeed")
+    @DisplayName("Valid transition: OPEN -> IN_PROGRESS by Admin should succeed")
     void validTransitionOpenToInProgress() {
         when(ticketRepository.findById(100L)).thenReturn(Optional.of(ticket));
         when(userRepository.findById(1L)).thenReturn(Optional.of(adminUser));
@@ -99,6 +110,7 @@ public class TicketStatusTransitionTest {
         ticket.setStatus(TicketStatus.IN_PROGRESS);
         when(ticketRepository.findById(100L)).thenReturn(Optional.of(ticket));
         when(userRepository.findById(1L)).thenReturn(Optional.of(adminUser));
+        when(slaEscalationRepository.findByTicketIdOrderByCreatedAtDesc(100L)).thenReturn(List.of());
         when(ticketRepository.save(any(Ticket.class))).thenAnswer(i -> i.getArgument(0));
 
         TicketDtos.TicketStatusUpdateRequest req = new TicketDtos.TicketStatusUpdateRequest();
@@ -123,8 +135,18 @@ public class TicketStatusTransitionTest {
         TicketDtos.TicketStatusUpdateRequest req = new TicketDtos.TicketStatusUpdateRequest();
         req.setStatus(TicketStatus.IN_PROGRESS);
 
-        assertThrows(BadRequestException.class, () -> {
-            ticketService.updateStatus(100L, req, adminPrincipal);
-        });
+        assertThrows(BadRequestException.class, () -> ticketService.updateStatus(100L, req, adminPrincipal));
+    }
+
+    @Test
+    @DisplayName("Customer should be forbidden from transitioning ticket to IN_PROGRESS or RESOLVED")
+    void customerCannotTransitionToInProgressOrResolved() {
+        when(ticketRepository.findById(100L)).thenReturn(Optional.of(ticket));
+        when(userRepository.findById(2L)).thenReturn(Optional.of(customerUser));
+
+        TicketDtos.TicketStatusUpdateRequest req = new TicketDtos.TicketStatusUpdateRequest();
+        req.setStatus(TicketStatus.RESOLVED);
+
+        assertThrows(AccessDeniedException.class, () -> ticketService.updateStatus(100L, req, customerPrincipal));
     }
 }

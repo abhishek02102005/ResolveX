@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import React, { useEffect, useState, useCallback } from 'react';
+import { useParams } from 'react-router-dom';
 import { ticketService } from '../../services/ticketService';
 import { userService } from '../../services/userService';
 import { useAuth } from '../../context/AuthContext';
@@ -9,17 +9,64 @@ import { StatusBadge } from '../../components/StatusBadge';
 import { PriorityBadge } from '../../components/PriorityBadge';
 import { Modal } from '../../components/Modal';
 import {
-  Clock,
-  User as UserIcon,
   MessageSquare,
   Paperclip,
   History,
-  CheckCircle2,
   ArrowRight,
   Send,
   Upload,
   UserCheck,
+  Download,
 } from 'lucide-react';
+
+const STATUS_LABELS: Record<TicketStatus, string> = {
+  OPEN: 'Open',
+  ASSIGNED: 'Assigned',
+  IN_PROGRESS: 'In Progress',
+  ON_HOLD: 'On Hold',
+  RESOLVED: 'Resolved',
+  CLOSED: 'Closed',
+  REOPENED: 'Reopened',
+};
+
+function getAllowedTargetStatuses(current: TicketStatus, role?: string, isAssignedToMe?: boolean): TicketStatus[] {
+  if (role === 'CUSTOMER') {
+    return current === 'RESOLVED' ? ['REOPENED', 'CLOSED'] : [];
+  }
+  if (role === 'EMPLOYEE') {
+    if (!isAssignedToMe) return [];
+    switch (current) {
+      case 'ASSIGNED':
+      case 'REOPENED':
+        return ['IN_PROGRESS', 'ON_HOLD', 'RESOLVED'];
+      case 'IN_PROGRESS':
+        return ['ON_HOLD', 'RESOLVED'];
+      case 'ON_HOLD':
+        return ['IN_PROGRESS', 'RESOLVED'];
+      default:
+        return [];
+    }
+  }
+  if (role === 'ADMIN' || role === 'MANAGER') {
+    switch (current) {
+      case 'OPEN':
+        return ['ASSIGNED', 'IN_PROGRESS', 'ON_HOLD', 'RESOLVED'];
+      case 'ASSIGNED':
+        return ['IN_PROGRESS', 'ON_HOLD', 'RESOLVED'];
+      case 'IN_PROGRESS':
+        return ['ON_HOLD', 'RESOLVED'];
+      case 'ON_HOLD':
+        return ['IN_PROGRESS', 'RESOLVED'];
+      case 'RESOLVED':
+        return ['CLOSED', 'REOPENED'];
+      case 'CLOSED':
+        return ['REOPENED'];
+      case 'REOPENED':
+        return ['ASSIGNED', 'IN_PROGRESS', 'ON_HOLD', 'RESOLVED'];
+    }
+  }
+  return [];
+}
 
 export const TicketDetailView: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -29,7 +76,6 @@ export const TicketDetailView: React.FC = () => {
   const [isInternal, setIsInternal] = useState(false);
   const [employees, setEmployees] = useState<User[]>([]);
 
-  // Modals
   const [statusModalOpen, setStatusModalOpen] = useState(false);
   const [selectedStatus, setSelectedStatus] = useState<TicketStatus>('IN_PROGRESS');
   const [statusNotes, setStatusNotes] = useState('');
@@ -44,26 +90,32 @@ export const TicketDetailView: React.FC = () => {
   const isStaff = user?.role === 'ADMIN' || user?.role === 'MANAGER' || user?.role === 'EMPLOYEE';
   const isManagerOrAdmin = user?.role === 'ADMIN' || user?.role === 'MANAGER';
 
-  const loadTicket = async () => {
+  const loadTicket = useCallback(async () => {
     if (!id) return;
     try {
       const data = await ticketService.getTicketById(Number(id));
       setTicket(data);
-    } catch (err: any) {
-      showToast('Error', err.response?.data?.message || 'Failed to load ticket', 'error');
+    } catch (err: unknown) {
+      const axiosErr = err as { response?: { data?: { message?: string } } };
+      showToast('Error', axiosErr.response?.data?.message || 'Failed to load ticket', 'error');
     } finally {
       setLoading(false);
     }
-  };
+  }, [id, showToast]);
 
   useEffect(() => {
     loadTicket();
-    if (isStaff) {
-      userService.getAllUsers().then((users) => {
-        setEmployees(users.filter((u) => u.role === 'EMPLOYEE' && u.active));
-      });
+    if (isManagerOrAdmin) {
+      userService
+        .getAllUsers()
+        .then((users) => {
+          setEmployees(users.filter((u) => (u.role === 'EMPLOYEE' || u.role === 'MANAGER') && u.active));
+        })
+        .catch(() => {
+          // Non-fatal if user list cannot be loaded
+        });
     }
-  }, [id]);
+  }, [loadTicket, isManagerOrAdmin]);
 
   const handleAddComment = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -74,8 +126,9 @@ export const TicketDetailView: React.FC = () => {
       setCommentText('');
       showToast('Comment Posted', 'Comment added to ticket thread', 'success');
       loadTicket();
-    } catch (err: any) {
-      showToast('Error', err.response?.data?.message || 'Could not post comment', 'error');
+    } catch (err: unknown) {
+      const axiosErr = err as { response?: { data?: { message?: string } } };
+      showToast('Error', axiosErr.response?.data?.message || 'Could not post comment', 'error');
     }
   };
 
@@ -87,8 +140,9 @@ export const TicketDetailView: React.FC = () => {
       setStatusModalOpen(false);
       setStatusNotes('');
       loadTicket();
-    } catch (err: any) {
-      showToast('Transition Error', err.response?.data?.message || 'Invalid status transition', 'error');
+    } catch (err: unknown) {
+      const axiosErr = err as { response?: { data?: { message?: string } } };
+      showToast('Transition Error', axiosErr.response?.data?.message || 'Invalid status transition', 'error');
     }
   };
 
@@ -104,8 +158,9 @@ export const TicketDetailView: React.FC = () => {
       setAssignModalOpen(false);
       setAssignReason('');
       loadTicket();
-    } catch (err: any) {
-      showToast('Error', err.response?.data?.message || 'Assignment failed', 'error');
+    } catch (err: unknown) {
+      const axiosErr = err as { response?: { data?: { message?: string } } };
+      showToast('Error', axiosErr.response?.data?.message || 'Assignment failed', 'error');
     }
   };
 
@@ -117,8 +172,18 @@ export const TicketDetailView: React.FC = () => {
       await ticketService.uploadAttachment(ticket.id, file);
       showToast('Upload Successful', `Attached ${file.name}`, 'success');
       loadTicket();
-    } catch (err: any) {
-      showToast('Upload Failed', err.response?.data?.message || 'File upload error', 'error');
+    } catch (err: unknown) {
+      const axiosErr = err as { response?: { data?: { message?: string } } };
+      showToast('Upload Failed', axiosErr.response?.data?.message || 'File upload error', 'error');
+    }
+  };
+
+  const handleDownloadAttachment = async (attachmentId: number, fileName: string) => {
+    if (!ticket) return;
+    try {
+      await ticketService.downloadAttachment(ticket.id, attachmentId, fileName);
+    } catch {
+      showToast('Download Failed', 'Could not download attachment', 'error');
     }
   };
 
@@ -130,7 +195,16 @@ export const TicketDetailView: React.FC = () => {
     );
   }
 
-  if (!ticket) return null;
+  if (!ticket) {
+    return (
+      <div className="bg-white rounded-xl border border-slate-200 p-12 text-center">
+        <p className="text-sm font-semibold text-slate-700">Ticket not found or access denied.</p>
+      </div>
+    );
+  }
+
+  const isAssignedToMe = ticket.assignedToId === user?.id;
+  const allowedTargets = getAllowedTargetStatuses(ticket.status, user?.role, isAssignedToMe);
 
   return (
     <div className="space-y-6 max-w-6xl mx-auto">
@@ -161,23 +235,23 @@ export const TicketDetailView: React.FC = () => {
               </button>
             )}
 
-            <button
-              onClick={() => {
-                setSelectedStatus(ticket.status);
-                setStatusModalOpen(true);
-              }}
-              className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-sm flex items-center"
-            >
-              Update Status <ArrowRight className="w-3.5 h-3.5 ml-1.5" />
-            </button>
+            {allowedTargets.length > 0 && (
+              <button
+                onClick={() => {
+                  setSelectedStatus(allowedTargets[0]);
+                  setStatusModalOpen(true);
+                }}
+                className="px-4 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg shadow-sm flex items-center"
+              >
+                Update Status <ArrowRight className="w-3.5 h-3.5 ml-1.5" />
+              </button>
+            )}
           </div>
         </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Main Conversation & Details */}
         <div className="lg:col-span-2 space-y-6">
-          {/* Description Card */}
           <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
             <h3 className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">Description</h3>
             <div className="text-sm text-slate-800 leading-relaxed whitespace-pre-wrap">{ticket.description}</div>
@@ -190,11 +264,10 @@ export const TicketDetailView: React.FC = () => {
             )}
           </div>
 
-          {/* Comments Feed */}
           <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-6">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="text-sm font-bold text-slate-900 flex items-center">
-                <MessageSquare className="w-4 h-4 mr-2 text-indigo-600" /> Activity & Comments ({ticket.comments.length})
+                <MessageSquare className="w-4 h-4 mr-2 text-indigo-600" /> Activity &amp; Comments ({ticket.comments.length})
               </h3>
             </div>
 
@@ -206,9 +279,7 @@ export const TicketDetailView: React.FC = () => {
                   <div
                     key={comment.id}
                     className={`p-4 rounded-xl border ${
-                      comment.isInternal
-                        ? 'bg-amber-50/60 border-amber-200'
-                        : 'bg-slate-50 border-slate-100'
+                      comment.isInternal ? 'bg-amber-50/60 border-amber-200' : 'bg-slate-50 border-slate-100'
                     }`}
                   >
                     <div className="flex items-center justify-between mb-1.5">
@@ -232,7 +303,6 @@ export const TicketDetailView: React.FC = () => {
               )}
             </div>
 
-            {/* Post Comment Form */}
             <form onSubmit={handleAddComment} className="pt-2 border-t border-slate-100 space-y-3">
               <textarea
                 rows={3}
@@ -268,9 +338,7 @@ export const TicketDetailView: React.FC = () => {
           </div>
         </div>
 
-        {/* Sidebar Metadata & Attachments */}
         <div className="space-y-6">
-          {/* Metadata Card */}
           <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-3.5">
             <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">Ticket Attributes</h3>
 
@@ -302,11 +370,10 @@ export const TicketDetailView: React.FC = () => {
             </div>
           </div>
 
-          {/* Attachments Card */}
           <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5">
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center">
-                <Paperclip className="w-3.5 h-3.5 mr-1.5 text-indigo-600" /> Files & Logs ({ticket.attachments.length})
+                <Paperclip className="w-3.5 h-3.5 mr-1.5 text-indigo-600" /> Files &amp; Logs ({ticket.attachments.length})
               </h3>
               <label className="cursor-pointer text-xs font-semibold text-indigo-600 hover:text-indigo-800 flex items-center">
                 <Upload className="w-3.5 h-3.5 mr-1" /> Add
@@ -319,18 +386,27 @@ export const TicketDetailView: React.FC = () => {
                 <p className="text-xs text-slate-400 py-2 text-center">No attached files</p>
               ) : (
                 ticket.attachments.map((att) => (
-                  <div key={att.id} className="p-2 rounded-lg border border-slate-100 bg-slate-50 flex items-center justify-between">
-                    <span className="text-xs font-medium text-slate-800 truncate max-w-[180px]">{att.fileName}</span>
-                    <span className="text-[10px] text-slate-400">
-                      {Math.round((att.fileSize || 0) / 1024)} KB
-                    </span>
+                  <div key={att.id} className="p-2 rounded-lg border border-slate-100 bg-slate-50 flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-medium text-slate-800 truncate">{att.fileName}</p>
+                      <span className="text-[10px] text-slate-400">
+                        {Math.max(1, Math.round((att.fileSize || 0) / 1024))} KB
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadAttachment(att.id, att.fileName)}
+                      className="p-1.5 text-indigo-600 hover:bg-indigo-50 rounded-md transition-colors"
+                      title="Download attachment"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 ))
               )}
             </div>
           </div>
 
-          {/* Audit History Timeline */}
           <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5">
             <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center mb-3">
               <History className="w-3.5 h-3.5 mr-1.5 text-indigo-600" /> Audit Timeline
@@ -352,7 +428,6 @@ export const TicketDetailView: React.FC = () => {
         </div>
       </div>
 
-      {/* Update Status Modal */}
       <Modal isOpen={statusModalOpen} onClose={() => setStatusModalOpen(false)} title="Update Ticket Status">
         <div className="space-y-4">
           <div>
@@ -364,13 +439,11 @@ export const TicketDetailView: React.FC = () => {
               onChange={(e) => setSelectedStatus(e.target.value as TicketStatus)}
               className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
             >
-              <option value="OPEN">Open</option>
-              <option value="ASSIGNED">Assigned</option>
-              <option value="IN_PROGRESS">In Progress</option>
-              <option value="ON_HOLD">On Hold</option>
-              <option value="RESOLVED">Resolved</option>
-              <option value="CLOSED">Closed</option>
-              <option value="REOPENED">Reopened</option>
+              {allowedTargets.map((st) => (
+                <option key={st} value={st}>
+                  {STATUS_LABELS[st]}
+                </option>
+              ))}
             </select>
           </div>
 
@@ -404,7 +477,6 @@ export const TicketDetailView: React.FC = () => {
         </div>
       </Modal>
 
-      {/* Reassign Ticket Modal */}
       <Modal isOpen={assignModalOpen} onClose={() => setAssignModalOpen(false)} title="Assign / Reassign Ticket">
         <div className="space-y-4">
           <div>

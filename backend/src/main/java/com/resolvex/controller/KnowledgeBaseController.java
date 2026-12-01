@@ -36,7 +36,7 @@ public class KnowledgeBaseController {
     }
 
     @GetMapping("/search")
-    @Operation(summary = "Search knowledge-base articles by keyword or tags")
+    @Operation(summary = "Search published knowledge-base articles by keyword or tags")
     public ResponseEntity<ApiResponse<List<KnowledgeDtos.KnowledgeArticleDto>>> searchArticles(
             @RequestParam(required = false) String q) {
         List<KnowledgeDtos.KnowledgeArticleDto> articles = knowledgeBaseService.searchArticles(q);
@@ -45,8 +45,10 @@ public class KnowledgeBaseController {
 
     @GetMapping("/{id}")
     @Operation(summary = "Get knowledge article by ID and increment view count")
-    public ResponseEntity<ApiResponse<KnowledgeDtos.KnowledgeArticleDto>> getArticleById(@PathVariable Long id) {
-        KnowledgeDtos.KnowledgeArticleDto article = knowledgeBaseService.getArticleById(id);
+    public ResponseEntity<ApiResponse<KnowledgeDtos.KnowledgeArticleDto>> getArticleById(
+            @PathVariable Long id,
+            @AuthenticationPrincipal UserPrincipal currentUser) {
+        KnowledgeDtos.KnowledgeArticleDto article = knowledgeBaseService.getArticleById(id, currentUser);
         return ResponseEntity.ok(ApiResponse.success(article));
     }
 

@@ -23,6 +23,6 @@ public interface UserRepository extends JpaRepository<User, Long> {
     @Query("SELECT u FROM User u WHERE u.role.name = 'EMPLOYEE' AND u.active = true")
     List<User> findAllActiveEmployees();
 
-    @Query("SELECT u FROM User u JOIN TeamMember tm ON tm.user.id = u.id WHERE tm.team.id = :teamId AND u.active = true")
+    @Query("SELECT u FROM User u JOIN TeamMember tm ON tm.user.id = u.id WHERE tm.team.id = :teamId AND u.active = true AND u.role.name = 'EMPLOYEE'")
     List<User> findActiveMembersByTeamId(@Param("teamId") Long teamId);
 }

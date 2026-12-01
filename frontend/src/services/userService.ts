@@ -1,9 +1,27 @@
 import api from './api';
-import { ApiResponse, User, Category, Department, Team, TeamMember, AuditLog, PagedResponse } from '../types';
+import { ApiResponse, User, Category, Department, Team, TeamMember, AuditLog, PagedResponse, RoleName } from '../types';
 
 export const userService = {
   getAllUsers: async (): Promise<User[]> => {
     const res = await api.get<ApiResponse<User[]>>('/users');
+    return res.data.data;
+  },
+
+  createUser: async (data: {
+    username: string;
+    email: string;
+    password: string;
+    fullName: string;
+    role: RoleName;
+    departmentId?: number;
+    phone?: string;
+  }): Promise<User> => {
+    const res = await api.post<ApiResponse<User>>('/users', data);
+    return res.data.data;
+  },
+
+  updateUserRole: async (id: number, role: RoleName, departmentId?: number): Promise<User> => {
+    const res = await api.patch<ApiResponse<User>>(`/users/${id}/role`, { role, departmentId });
     return res.data.data;
   },
 

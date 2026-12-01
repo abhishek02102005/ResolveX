@@ -4,6 +4,8 @@ import com.resolvex.entity.Department;
 import com.resolvex.entity.Team;
 import com.resolvex.entity.TeamMember;
 import com.resolvex.entity.User;
+import com.resolvex.enums.RoleName;
+import com.resolvex.exception.BadRequestException;
 import com.resolvex.exception.ResourceNotFoundException;
 import com.resolvex.repository.DepartmentRepository;
 import com.resolvex.repository.TeamMemberRepository;
@@ -11,6 +13,7 @@ import com.resolvex.repository.TeamRepository;
 import com.resolvex.repository.UserRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
 
 import java.util.HashMap;
 import java.util.List;
@@ -47,9 +50,13 @@ public class TeamService {
 
     @Transactional
     public Map<String, Object> createTeam(String name, Long departmentId, String description) {
+        if (!StringUtils.hasText(name)) {
+            throw new BadRequestException("Team name is required");
+        }
         Department dept = null;
         if (departmentId != null) {
-            dept = departmentRepository.findById(departmentId).orElse(null);
+            dept = departmentRepository.findById(departmentId)
+                    .orElseThrow(() -> new ResourceNotFoundException("Department", "id", departmentId));
         }
         Team team = new Team(name.trim(), dept, description);
         Team saved = teamRepository.save(team);
@@ -62,6 +69,13 @@ public class TeamService {
                 .orElseThrow(() -> new ResourceNotFoundException("Team", "id", teamId));
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User", "id", userId));
+
+        if (!Boolean.TRUE.equals(user.getActive())) {
+            throw new BadRequestException("Inactive users cannot be added to a support team");
+        }
+        if (user.getRole().getName() == RoleName.CUSTOMER) {
+            throw new BadRequestException("Customer accounts cannot be added to internal support teams");
+        }
 
         teamMemberRepository.findByTeamIdAndUserId(teamId, userId).ifPresentOrElse(
                 m -> {
@@ -77,11 +91,17 @@ public class TeamService {
 
     @Transactional
     public void removeTeamMember(Long teamId, Long userId) {
+        if (!teamRepository.existsById(teamId)) {
+            throw new ResourceNotFoundException("Team", "id", teamId);
+        }
         teamMemberRepository.deleteByTeamIdAndUserId(teamId, userId);
     }
 
     @Transactional(readOnly = true)
     public List<Map<String, Object>> getTeamMembers(Long teamId) {
+        if (!teamRepository.existsById(teamId)) {
+            throw new ResourceNotFoundException("Team", "id", teamId);
+        }
         return teamMemberRepository.findByTeamId(teamId).stream().map(tm -> {
             Map<String, Object> map = new HashMap<>();
             map.put("id", tm.getId());

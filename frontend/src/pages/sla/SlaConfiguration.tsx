@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import { slaService } from '../../services/slaService';
+import { useAuth } from '../../context/AuthContext';
 import { useNotifications } from '../../context/NotificationContext';
 import { SlaPolicy, SlaEscalation } from '../../types';
-import { ShieldAlert, Edit2, AlertCircle, CheckCircle } from 'lucide-react';
+import { ShieldAlert, Edit2, CheckCircle } from 'lucide-react';
 import { Modal } from '../../components/Modal';
 import { PriorityBadge } from '../../components/PriorityBadge';
 
@@ -13,14 +14,15 @@ export const SlaConfiguration: React.FC = () => {
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [loading, setLoading] = useState(true);
 
-  // Form state
   const [maxResponse, setMaxResponse] = useState<number>(4);
   const [maxResolution, setMaxResolution] = useState<number>(24);
   const [threshold, setThreshold] = useState<number>(20);
 
+  const { user } = useAuth();
   const { showToast } = useNotifications();
+  const isAdmin = user?.role === 'ADMIN';
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     try {
       const [pList, eList] = await Promise.all([slaService.getPolicies(), slaService.getEscalations()]);
       setPolicies(pList);
@@ -30,11 +32,11 @@ export const SlaConfiguration: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     loadData();
-  }, []);
+  }, [loadData]);
 
   const handleOpenEdit = (p: SlaPolicy) => {
     setSelectedPolicy(p);
@@ -58,9 +60,10 @@ export const SlaConfiguration: React.FC = () => {
 
       showToast('SLA Policy Updated', `Updated ${updated.name}`, 'success');
       setEditModalOpen(false);
-      setPolicies(policies.map((p) => (p.id === updated.id ? updated : p)));
-    } catch (err: any) {
-      showToast('Error', err.response?.data?.message || 'Failed to update policy', 'error');
+      setPolicies((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    } catch (err: unknown) {
+      const axiosErr = err as { response?: { data?: { message?: string } } };
+      showToast('Error', axiosErr.response?.data?.message || 'Failed to update policy', 'error');
     }
   };
 
@@ -81,7 +84,6 @@ export const SlaConfiguration: React.FC = () => {
         </p>
       </div>
 
-      {/* SLA Policies Table */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-4">
         <h3 className="text-sm font-bold text-slate-900">Configured Priority Policies</h3>
 
@@ -95,7 +97,7 @@ export const SlaConfiguration: React.FC = () => {
                 <th className="px-4 py-2.5 font-semibold text-slate-700">Max Resolution</th>
                 <th className="px-4 py-2.5 font-semibold text-slate-700">Escalation Threshold</th>
                 <th className="px-4 py-2.5 font-semibold text-slate-700">Status</th>
-                <th className="px-4 py-2.5 font-semibold text-slate-700 text-right">Actions</th>
+                {isAdmin && <th className="px-4 py-2.5 font-semibold text-slate-700 text-right">Actions</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -110,17 +112,19 @@ export const SlaConfiguration: React.FC = () => {
                   <td className="px-4 py-3.5 text-slate-600">{p.escalationThresholdHours} hours</td>
                   <td className="px-4 py-3.5">
                     <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                      Active
+                      {p.isActive ? 'Active' : 'Inactive'}
                     </span>
                   </td>
-                  <td className="px-4 py-3.5 text-right">
-                    <button
-                      onClick={() => handleOpenEdit(p)}
-                      className="px-2.5 py-1 text-xs font-semibold text-indigo-600 hover:text-indigo-800 border border-indigo-200 rounded-md hover:bg-indigo-50 inline-flex items-center"
-                    >
-                      <Edit2 className="w-3 h-3 mr-1" /> Edit
-                    </button>
-                  </td>
+                  {isAdmin && (
+                    <td className="px-4 py-3.5 text-right">
+                      <button
+                        onClick={() => handleOpenEdit(p)}
+                        className="px-2.5 py-1 text-xs font-semibold text-indigo-600 hover:text-indigo-800 border border-indigo-200 rounded-md hover:bg-indigo-50 inline-flex items-center"
+                      >
+                        <Edit2 className="w-3 h-3 mr-1" /> Edit
+                      </button>
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -128,7 +132,6 @@ export const SlaConfiguration: React.FC = () => {
         </div>
       </div>
 
-      {/* Escalation Log Section */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center space-x-2">
@@ -173,8 +176,7 @@ export const SlaConfiguration: React.FC = () => {
         )}
       </div>
 
-      {/* Edit SLA Policy Modal */}
-      <Modal isOpen={editModalOpen} onClose={() => setEditModalOpen(false)} title={`Edit ${selectedPolicy?.name}`}>
+      <Modal isOpen={editModalOpen} onClose={() => setEditModalOpen(false)} title={`Edit ${selectedPolicy?.name || 'SLA Policy'}`}>
         <form onSubmit={handleSavePolicy} className="space-y-4">
           <div>
             <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">

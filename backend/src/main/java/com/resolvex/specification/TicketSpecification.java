@@ -3,6 +3,7 @@ package com.resolvex.specification;
 import com.resolvex.entity.Ticket;
 import com.resolvex.enums.TicketPriority;
 import com.resolvex.enums.TicketStatus;
+import jakarta.persistence.criteria.JoinType;
 import jakarta.persistence.criteria.Predicate;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.util.StringUtils;
@@ -21,6 +22,9 @@ public class TicketSpecification {
             Long teamId,
             Long assignedToId,
             Long createdById,
+            Long employeeScopeUserId,
+            Long managerScopeDeptId,
+            Long managerUserId,
             Boolean isOverdue,
             OffsetDateTime startDate,
             OffsetDateTime endDate
@@ -58,6 +62,27 @@ public class TicketSpecification {
 
             if (createdById != null) {
                 predicates.add(cb.equal(root.get("createdBy").get("id"), createdById));
+            }
+
+            // EMPLOYEE visibility: tickets assigned to them or created by them
+            if (employeeScopeUserId != null) {
+                var assignedJoin = root.join("assignedTo", JoinType.LEFT);
+                Predicate isAssigned = cb.equal(assignedJoin.get("id"), employeeScopeUserId);
+                Predicate isCreator = cb.equal(root.get("createdBy").get("id"), employeeScopeUserId);
+                predicates.add(cb.or(isAssigned, isCreator));
+            }
+
+            // MANAGER visibility: tickets in their department (by category, team, or assignee) or created by them
+            if (managerScopeDeptId != null) {
+                var catDept = root.join("category", JoinType.LEFT).join("department", JoinType.LEFT);
+                var teamDept = root.join("team", JoinType.LEFT).join("department", JoinType.LEFT);
+                var assigneeDept = root.join("assignedTo", JoinType.LEFT).join("department", JoinType.LEFT);
+
+                Predicate catMatch = cb.equal(catDept.get("id"), managerScopeDeptId);
+                Predicate teamMatch = cb.equal(teamDept.get("id"), managerScopeDeptId);
+                Predicate assigneeMatch = cb.equal(assigneeDept.get("id"), managerScopeDeptId);
+                Predicate creatorMatch = cb.equal(root.get("createdBy").get("id"), managerUserId);
+                predicates.add(cb.or(catMatch, teamMatch, assigneeMatch, creatorMatch));
             }
 
             if (isOverdue != null) {

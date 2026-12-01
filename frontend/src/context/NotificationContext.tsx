@@ -25,7 +25,7 @@ interface NotificationContextType {
 const NotificationContext = createContext<NotificationContextType | undefined>(undefined);
 
 export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { user, isAuthenticated } = useAuth();
+  const { user, token, isAuthenticated } = useAuth();
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState<number>(0);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -57,28 +57,36 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   }, [isAuthenticated, user]);
 
   useEffect(() => {
-    if (!isAuthenticated || !user) {
+    if (!isAuthenticated || !user || !token) {
       websocketService.disconnect();
       return;
     }
 
-    refreshNotifications();
+    const loadTimer = setTimeout(() => {
+      refreshNotifications();
+    }, 0);
 
-    // Connect WebSocket
-    websocketService.connect(user.id, (incoming: NotificationItem) => {
+    websocketService.connect(user.id, token, (incoming: NotificationItem) => {
       setNotifications((prev) => [incoming, ...prev]);
       setUnreadCount((prev) => prev + 1);
-      showToast(incoming.title, incoming.message, incoming.notificationType.includes('BREACHED') || incoming.notificationType.includes('ESCALATION') ? 'error' : 'info');
+      const pushEnabled = localStorage.getItem('resolvex_toast_enabled') !== 'false';
+      if (pushEnabled) {
+        showToast(
+          incoming.title,
+          incoming.message,
+          incoming.notificationType.includes('BREACHED') || incoming.notificationType.includes('ESCALATION') ? 'error' : 'info'
+        );
+      }
     });
 
-    // Optional 30s polling backup in case WebSocket is blocked or disconnected
     const interval = setInterval(refreshNotifications, 30000);
 
     return () => {
+      clearTimeout(loadTimer);
       clearInterval(interval);
       websocketService.disconnect();
     };
-  }, [isAuthenticated, user, refreshNotifications, showToast]);
+  }, [isAuthenticated, user, token, refreshNotifications, showToast]);
 
   const markAsRead = async (id: number) => {
     await notificationService.markAsRead(id);
