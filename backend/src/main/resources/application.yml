@@ -23,6 +23,8 @@ spring:
     enabled: true
     locations: classpath:db/migration
     baseline-on-migrate: true
+    ignore-migration-patterns:
+      - "*:missing"
   servlet:
     multipart:
       max-file-size: 10MB
@@ -40,6 +42,11 @@ app:
     dir: ${FILE_UPLOAD_DIR:./uploads}
   seed:
     enabled: ${APP_SEED_ENABLED:false}
+  bootstrap-admin:
+    username: ${APP_BOOTSTRAP_ADMIN_USERNAME:}
+    email: ${APP_BOOTSTRAP_ADMIN_EMAIL:}
+    password: ${APP_BOOTSTRAP_ADMIN_PASSWORD:}
+    full-name: ${APP_BOOTSTRAP_ADMIN_FULL_NAME:System Administrator}
 
 springdoc:
   api-docs:

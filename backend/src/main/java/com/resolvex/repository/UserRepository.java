@@ -18,7 +18,9 @@ public interface UserRepository extends JpaRepository<User, Long> {
     Boolean existsByEmail(String email);
 
     List<User> findByRoleName(RoleName roleName);
+    long countByRoleName(RoleName roleName);
     List<User> findByDepartmentId(Long departmentId);
+    List<User> findByUsernameInAndActiveTrue(List<String> usernames);
 
     @Query("SELECT u FROM User u WHERE u.role.name = 'EMPLOYEE' AND u.active = true")
     List<User> findAllActiveEmployees();

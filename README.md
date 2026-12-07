@@ -31,6 +31,7 @@ Growing engineering and IT support organizations frequently rely on ad-hoc email
 ## 3. Main Features
 
 - **Role-Based Access Control (RBAC) & IDOR Protection:** Backend enforcement via Spring Security (`@EnableMethodSecurity`, `@PreAuthorize`) and service-layer ownership/department checks across 4 roles (`ADMIN`, `MANAGER`, `EMPLOYEE`, `CUSTOMER`).
+- **Secure Production Provisioning:** Production Flyway migrations contain **zero** demo users or default passwords. The first production administrator is provisioned explicitly via environment variables or one-shot CLI mode with strict password complexity checks.
 - **Full Ticket Lifecycle & State Machine:** Ticket creation, editing, manual/auto assignment, validated status transitions (`OPEN`, `ASSIGNED`, `IN_PROGRESS`, `ON_HOLD`, `RESOLVED`, `CLOSED`, `REOPENED`), public vs. internal staff comments, secure file attachment upload & download (`10MB` max, extension allowlist, path-traversal protection), and field-level audit history.
 - **Deterministic Automated Assignment Engine:** Rule-based routing that selects the active `EMPLOYEE` in the target team (or category's department) with the lowest active ticket count, breaking ties deterministically by lowest user ID.
 - **SLA Policy & Escalation Monitor:** Priority-based SLA deadlines (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`) checked every 60 seconds by an idempotent scheduled job (`SlaService`) that flags overdue tickets, creates level-1 escalations, and notifies assigned agents and department managers.
@@ -58,7 +59,7 @@ Growing engineering and IT support organizations frequently rely on ad-hoc email
 | **Backend** | Java 21 (bytecode target), Spring Boot 3.4.3, Spring Security 6, JJWT 0.12.6, Spring Data JPA, Hibernate, WebSocket / STOMP, Flyway, SpringDoc OpenAPI 2.8.5 |
 | **Frontend** | React 19, TypeScript, Vite 8, Tailwind CSS v4, React Router v7, Axios, Recharts, Lucide React, `@stomp/stompjs`, `sockjs-client` |
 | **Database** | PostgreSQL 16 (Docker / Production), H2 In-Memory in PostgreSQL compatibility mode (Local dev / JUnit tests) |
-| **Testing** | JUnit 5, Mockito, Spring Boot Test (`MockMvc`), TypeScript (`tsc -b`), `oxlint` |
+| **Testing** | JUnit 5, Mockito, Spring Boot Test (`MockMvc` & live `WebSocketStompClient`), TypeScript (`tsc -b`), `oxlint` |
 | **Containerization** | Docker, multi-stage Dockerfiles, Docker Compose, Nginx reverse proxy |
 
 ---
@@ -79,16 +80,20 @@ ResolveX follows a **Controller → Service → Repository** layered modular mon
                                                                              │ Spring Data JPA
                                                                              ▼
                                                             ┌──────────────────────────────────┐
-                                                            │  PostgreSQL 16 (+ Flyway V1/V2)  │
+                                                            │  PostgreSQL 16 (Flyway V1/V3/V4) │
                                                             │  or H2 In-Memory (local/test)    │
                                                             └──────────────────────────────────┘
 ```
 
 ---
 
-## 7. Database Design
+## 7. Database Design & Migration Strategy
 
-Flyway manages schema creation ([`V1__init_schema.sql`](backend/src/main/resources/db/migration/V1__init_schema.sql)) and baseline demo seed data ([`V2__seed_data.sql`](backend/src/main/resources/db/migration/V2__seed_data.sql)).
+Flyway manages production PostgreSQL migrations cleanly with **complete separation from demo data**:
+- [`V1__init_schema.sql`](backend/src/main/resources/db/migration/V1__init_schema.sql): Creates all 16 relational tables, foreign keys, unique constraints, and performance indexes.
+- [`V3__seed_reference_data.sql`](backend/src/main/resources/db/migration/V3__seed_reference_data.sql): Idempotently seeds **reference metadata only** (`roles`, `departments`, `teams`, `categories`, `sla_policies`) and synchronizes PostgreSQL `BIGSERIAL` sequences. **Zero demo users or sample tickets are inserted.**
+- [`V4__disable_legacy_demo_accounts.sql`](backend/src/main/resources/db/migration/V4__disable_legacy_demo_accounts.sql): Forward-hardening migration for existing installations that previously ran legacy `V2`: safely sets `active = FALSE` on legacy demo accounts still carrying publicly documented demo password hashes without deleting any user rows or affecting accounts with custom passwords.
+- [`db/demo/demo_seed.sql`](backend/src/main/resources/db/demo/demo_seed.sql): Stored outside `db/migration` strictly for offline reference; local demo seeding is handled in-memory by `DataSeeder` (`@Profile("!prod")`).
 
 ### Core Tables & Relationships
 - `roles` (1) ──< `users` (N): RBAC role assignment (`ADMIN`, `MANAGER`, `EMPLOYEE`, `CUSTOMER`)
@@ -110,7 +115,7 @@ ResolveX/
 ├── backend/
 │   ├── src/
 │   │   ├── main/java/com/resolvex/
-│   │   │   ├── config/          # DataSeeder (local/dev only), OpenApiConfig
+│   │   │   ├── config/          # DataSeeder (!prod), AdminProvisioningRunner, ProductionSecurityGuard, OpenApiConfig
 │   │   │   ├── controller/      # REST API controllers (Auth, Ticket, User, Dashboard, SLA, KB, etc.)
 │   │   │   ├── dto/             # Validated request/response DTO contracts
 │   │   │   ├── entity/          # JPA domain entities
@@ -118,13 +123,14 @@ ResolveX/
 │   │   │   ├── exception/       # GlobalExceptionHandler & custom domain exceptions
 │   │   │   ├── repository/      # Spring Data JPA repositories & aggregate queries
 │   │   │   ├── security/        # JwtUtils, SecurityConfig, AuthTokenFilter, UserPrincipal
-│   │   │   ├── service/         # Business services (Ticket, User, Team, SLA, Assignment, AI, Audit)
+│   │   │   ├── service/         # Business services (Ticket, User, AdminProvisioning, SLA, Assignment, AI, Audit)
 │   │   │   ├── specification/   # Dynamic JPA Criteria filters with RBAC scoping
 │   │   │   └── websocket/       # STOMP broker & JWT ChannelInterceptor
 │   │   ├── main/resources/
 │   │   │   ├── application.yml
 │   │   │   ├── application-local.yml
-│   │   │   └── db/migration/    # V1__init_schema.sql & V2__seed_data.sql
+│   │   │   ├── db/migration/    # Production Flyway migrations (V1, V3, V4 — NO demo users)
+│   │   │   └── db/demo/         # Offline demo SQL reference (never executed by Flyway)
 │   │   └── test/                # JUnit 5, Mockito & SpringBootTest integration suite
 │   ├── Dockerfile
 │   └── pom.xml
@@ -186,7 +192,7 @@ Interactive Swagger UI is exposed when the backend is running:
 
 ---
 
-## 10. Installation & Local Development Setup
+## 10. Local Development & Demo Setup (College / Evaluation)
 
 ### Prerequisites
 - **Java 21+** (`java -version`)
@@ -194,7 +200,7 @@ Interactive Swagger UI is exposed when the backend is running:
 - **Node.js 20+** and **npm** (`node -v`)
 
 ### 1. Start the Backend (Local H2 In-Memory Mode)
-The `local` profile starts with an embedded H2 database (`create-drop`) and seeds demo users, teams, SLA policies, and 20 sample tickets via `DataSeeder`:
+The `local` profile starts with an embedded H2 database (`create-drop`) and runs `DataSeeder` to populate 11 demo users, 4 teams, categories, SLA policies, 4 KB articles, and 20 sample tickets:
 ```bash
 cd backend
 mvn spring-boot:run "-Dspring-boot.run.profiles=local"
@@ -210,37 +216,9 @@ npm run dev
 ```
 Open `http://localhost:5173` in your browser.
 
----
+### Local Demo Credentials (`SPRING_PROFILES_ACTIVE=local` ONLY)
 
-## 11. Environment Setup (PostgreSQL / Production)
-
-When running outside `local` or `test` profiles (such as `prod`), ResolveX **requires** database credentials and a cryptographically strong `JWT_SECRET` (minimum 32 bytes / 256 bits) to be supplied via environment variables—startup fails securely if `JWT_SECRET` is missing or too short.
-
-1. Copy the template:
-   ```bash
-   cp .env.example .env
-   ```
-2. Edit `.env` and replace all placeholder values with strong credentials (for example, generate `JWT_SECRET` with `openssl rand -base64 48`). Never commit `.env`.
-
----
-
-## 12. Docker Compose Setup
-
-```bash
-# Ensure .env is configured first (required for DB_USER, DB_PASSWORD, JWT_SECRET)
-docker compose up --build
-```
-
-Services started:
-- **PostgreSQL 16:** `localhost:5432` (persistent `pgdata` volume + `pg_isready` health check)
-- **Backend API:** `http://localhost:8088` (non-root container, Flyway migrations, `/api/health` health check, persistent `uploads` volume)
-- **Frontend Web (Nginx):** `http://localhost:3000` (proxies `/api/*` and `/ws/*` WebSocket upgrades to backend)
-
----
-
-## 13. Demo Credentials (Local / Evaluation Only)
-
-When running with `SPRING_PROFILES_ACTIVE=local` (`DataSeeder` enabled) or with the evaluation seed migration [`V2__seed_data.sql`](backend/src/main/resources/db/migration/V2__seed_data.sql), the following demo accounts use password **`Password@123`**:
+All local H2 demo accounts are initialized **only in `local` mode** with password **`Password@123`**:
 
 | Role | Username | Email | Scope |
 | :--- | :--- | :--- | :--- |
@@ -256,23 +234,52 @@ When running with `SPRING_PROFILES_ACTIVE=local` (`DataSeeder` enabled) or with 
 | **CUSTOMER** | `customer.bob` | `customer.bob@globex.com` | Globex requester |
 | **CUSTOMER** | `customer.charlie` | `customer.charlie@initech.com` | Initech requester |
 
-> **Security Reminder:** Rotate or remove seeded demo accounts before deploying to any public or production environment.
+---
+
+## 11. Production Setup & Secure Administrator Provisioning
+
+When running with `prod` (PostgreSQL / Docker Compose):
+- **Demo seeding is permanently disabled** (`DataSeeder` is `@Profile("!prod")` and `docker-compose.yml` locks `APP_SEED_ENABLED="false"`).
+- **Flyway runs `V1`, `V3`, and `V4` only**, creating schema + reference categories/roles/teams/SLA policies without any users or passwords.
+- **`ProductionSecurityGuard`** automatically deactivates any legacy demo accounts found retaining `Password@123`.
+- **Mandatory secrets:** `DB_USER`, `DB_PASSWORD`, and `JWT_SECRET` (minimum 32 bytes / 256 bits) must be set via `.env` or environment variables—startup fails securely otherwise.
+
+### Initial Setup
+1. Copy the template and configure strong credentials:
+   ```bash
+   cp .env.example .env
+   # Generate a 256-bit+ secret, e.g.: openssl rand -base64 48
+   ```
+2. **Provision the First Administrator (choose either method):**
+   - **Method A (First-Boot Environment Variables):** Set `APP_BOOTSTRAP_ADMIN_USERNAME`, `APP_BOOTSTRAP_ADMIN_EMAIL`, and `APP_BOOTSTRAP_ADMIN_PASSWORD` (minimum 12 characters with uppercase, lowercase, digit, and symbol; `Password@123` is rejected) in `.env`, start the stack with `docker compose up --build -d`, then remove the `APP_BOOTSTRAP_ADMIN_*` lines from `.env` and restart.
+   - **Method B (One-Shot CLI Mode):** Run the provisioning runner once and exit immediately without exposing any web endpoint:
+     ```bash
+     docker compose run --rm \
+       -e APP_BOOTSTRAP_ADMIN_USERNAME=sysadmin \
+       -e APP_BOOTSTRAP_ADMIN_EMAIL=sysadmin@example.com \
+       -e APP_BOOTSTRAP_ADMIN_PASSWORD="Your_Strong_12+_Char_Password!" \
+       backend --resolvex.provision-admin-only=true --spring.main.web-application-type=none
+     ```
+   - Once at least one `ADMIN` exists in the database, bootstrap provisioning becomes a permanent no-op. Additional `MANAGER` and `EMPLOYEE` accounts are created securely inside the UI (**User Directory → Provision Staff Account**) or via `POST /api/users` by an authenticated `ADMIN`.
 
 ---
 
-## 14. Testing Instructions & Verified Results
+## 12. Testing Instructions & Verified Results
 
 ### Backend Test Suite (Maven / JUnit 5 / Mockito / SpringBootTest)
 ```bash
 cd backend
-mvn test "-Dspring.profiles.active=test"
+mvn clean test "-Dspring.profiles.active=test"
 ```
-**Observed Result:** `Tests run: 18, Failures: 0, Errors: 0, Skipped: 0` (`BUILD SUCCESS`)
-- `AuthenticationTest` (5 tests): BCrypt hashing/verification, JWT signing & claim parsing, tampered token rejection, fail-fast on missing `JWT_SECRET` in `prod`, fail-fast on short/weak secrets.
-- `AssignmentEngineTest` (3 tests): lowest active workload selection, deterministic user-ID tie-breaking, empty candidate handling.
-- `SlaServiceTest` (2 tests): DB policy due-date calculation and priority fallback defaults.
-- `TicketStatusTransitionTest` (4 tests): valid status transitions, resolution timestamp/notes tracking, invalid transition rejection, customer restriction enforcement.
-- `ResolveXIntegrationTest` (4 tests): unauthenticated `401` checks, public registration forced-`CUSTOMER` enforcement, Admin-only staff creation, full 10-step E2E workflow (register → create ticket → IDOR checks → manager assign → employee progress/comment/attachment upload & download → customer reopen → SLA overdue breach escalation → role dashboards → KB draft isolation → audit logs).
+**Observed Result:** `Tests run: 26, Failures: 0, Errors: 0, Skipped: 0` (`BUILD SUCCESS`)
+- `AssignmentEngineTest` (3 tests): lowest active workload selection, deterministic ID tie-breaking, empty candidate handling.
+- `AuthenticationTest` (5 tests): BCrypt hashing/verification, JWT signing & claim parsing, tampered token rejection, fail-fast on missing/short `JWT_SECRET` in `prod`.
+- `LocalDemoProfileTest` (1 test): boots `local` profile on H2, verifies `DataSeeder` populates demo accounts and 20 tickets, and confirms `POST /api/auth/login` succeeds for `admin` and `customer.alice`.
+- `ProductionSecurityAndProvisioningTest` (5 tests): verifies bootstrap skips cleanly without creating default passwords when unconfigured, rejects weak/`Password@123` passwords, provisions the first admin idempotently once, verifies `ProductionSecurityGuard` deactivates legacy `Password@123` demo users while preserving rotated accounts, and asserts `V2` demo SQL is excluded from `db/migration`.
+- `ResolveXIntegrationTest` (4 tests): unauthenticated `401` checks, forced-`CUSTOMER` public registration, Admin-only staff creation, full E2E workflow + IDOR guards + SLA escalation + attachment upload/download + KB draft isolation + role dashboards + audit logs.
+- `SlaServiceTest` (2 tests): policy due-date calculation and fallback defaults.
+- `TicketStatusTransitionTest` (4 tests): valid status transitions, invalid transition rejection, customer restriction enforcement.
+- `WebSocketSecurityIntegrationTest` (2 tests): live embedded Tomcat STOMP WebSocket checks verifying unauthenticated `CONNECT` rejection, private `/topic/notifications/{userId}` delivery, and cross-user subscription isolation.
 
 ### Frontend Checks (Lint, TypeScript & Production Build)
 ```bash
@@ -282,27 +289,31 @@ npm run build
 ```
 **Observed Result:** `oxlint`: `0` errors (`10` non-blocking warnings); `tsc -b && vite build`: succeeded cleanly (`dist/` bundle generated).
 
----
-
-## 15. Screenshots
-
-*Screenshots are not yet attached. Recommended views to capture from the live application (`http://localhost:5173`):*
-- `[Placeholder: Login & Quick Demo Role Selector]`
-- `[Placeholder: Executive Admin Dashboard (KPIs & Recharts Telemetry)]`
-- `[Placeholder: Ticket Detail View (Comments, Attachments, Audit Timeline)]`
-- `[Placeholder: SLA Policies & Active Breach Escalations]`
+### Docker & Live Browser Limitations
+- `docker compose config -q` validated cleanly (exit code `0`).
+- Live Docker Compose container startup against PostgreSQL 16 and interactive Chrome DevTools browser walkthrough remain **NOT TESTED** in this environment because `com.docker.service` was stopped (requires Windows elevation) and Chrome remote debugging was not active.
 
 ---
 
-## 16. Future Improvements
+## 13. Screenshots
+
+*Screenshots are pending and will be added once captured from a live local or Docker session:*
+- `[Pending Screenshot: Login & Quick Demo Role Selector]`
+- `[Pending Screenshot: Executive Admin Dashboard]`
+- `[Pending Screenshot: Ticket Detail View (Comments, Attachments, Audit Timeline)]`
+- `[Pending Screenshot: SLA Policies & Active Breach Escalations]`
+
+---
+
+## 14. Future Improvements
 
 - SMTP email integration for password recovery and external SLA breach notifications.
-- Scheduled automated integration test execution against a containerized PostgreSQL instance (Testcontainers) in CI.
-- Frontend unit/component test coverage using Vitest + React Testing Library and dynamic route code-splitting to reduce main JS chunk size.
+- Automated Testcontainers PostgreSQL CI pipeline executing Flyway migrations on every commit.
+- Frontend component/E2E test coverage using Vitest / Playwright and route-based code splitting.
 - Full CRUD administrative UI for Departments and Ticket Categories.
 
 ---
 
-## 17. License
+## 15. License
 
 This project is licensed under the **Apache License 2.0** — see the [`LICENSE`](./LICENSE) file for details.
