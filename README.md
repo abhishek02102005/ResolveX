@@ -271,11 +271,11 @@ When running with `prod` (PostgreSQL / Docker Compose):
 cd backend
 mvn clean test "-Dspring.profiles.active=test"
 ```
-**Observed Result:** `Tests run: 26, Failures: 0, Errors: 0, Skipped: 0` (`BUILD SUCCESS`)
+**Observed Result:** `Tests run: 28, Failures: 0, Errors: 0, Skipped: 0` (`BUILD SUCCESS`)
 - `AssignmentEngineTest` (3 tests): lowest active workload selection, deterministic ID tie-breaking, empty candidate handling.
 - `AuthenticationTest` (5 tests): BCrypt hashing/verification, JWT signing & claim parsing, tampered token rejection, fail-fast on missing/short `JWT_SECRET` in `prod`.
 - `LocalDemoProfileTest` (1 test): boots `local` profile on H2, verifies `DataSeeder` populates demo accounts and 20 tickets, and confirms `POST /api/auth/login` succeeds for `admin` and `customer.alice`.
-- `ProductionSecurityAndProvisioningTest` (5 tests): verifies bootstrap skips cleanly without creating default passwords when unconfigured, rejects weak/`Password@123` passwords, provisions the first admin idempotently once, verifies `ProductionSecurityGuard` deactivates legacy `Password@123` demo users while preserving rotated accounts, and asserts `V2` demo SQL is excluded from `db/migration`.
+- `ProductionSecurityAndProvisioningTest` (7 tests): verifies bootstrap skips cleanly without creating default passwords when unconfigured, rejects weak/`Password@123` passwords, verifies an active admin blocks additional bootstrap provisioning, verifies the `V2`+`V4` inactive legacy `admin` upgrade scenario allows provisioning a new active admin without reactivating the legacy record, verifies concurrent provisioning creates only one active admin safely, verifies `ProductionSecurityGuard` deactivates legacy `Password@123` demo users while preserving rotated accounts, and asserts `V2` demo SQL is excluded from `db/migration`.
 - `ResolveXIntegrationTest` (4 tests): unauthenticated `401` checks, forced-`CUSTOMER` public registration, Admin-only staff creation, full E2E workflow + IDOR guards + SLA escalation + attachment upload/download + KB draft isolation + role dashboards + audit logs.
 - `SlaServiceTest` (2 tests): policy due-date calculation and fallback defaults.
 - `TicketStatusTransitionTest` (4 tests): valid status transitions, invalid transition rejection, customer restriction enforcement.
