@@ -49,8 +49,32 @@ export const TicketList: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    fetchTickets();
-  }, [fetchTickets]);
+    let active = true;
+    const filters: TicketFilters = {
+      search: search.trim() || undefined,
+      status: status ? (status as TicketStatus) : undefined,
+      priority: priority ? (priority as TicketPriority) : undefined,
+      categoryId: categoryId ? Number(categoryId) : undefined,
+      page,
+      size: 10,
+      sortBy,
+      sortDir,
+    };
+    ticketService
+      .getTickets(filters)
+      .then((res) => {
+        if (active) setTicketsData(res);
+      })
+      .catch((err) => {
+        console.error('Failed to fetch tickets:', err);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [search, status, priority, categoryId, page, sortBy, sortDir]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();

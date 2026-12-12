@@ -46,8 +46,23 @@ export const TeamManagement: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    let active = true;
+    Promise.all([userService.getTeams(), userService.getDepartments(), userService.getAllUsers()])
+      .then(([tList, dList, uList]) => {
+        if (!active) return;
+        setTeams(tList);
+        setDepartments(dList);
+        setAvailableUsers(uList.filter((u) => u.active && u.role !== 'CUSTOMER'));
+        setSelectedTeam((prev) => prev || (tList.length > 0 ? tList[0] : null));
+      })
+      .catch(console.error)
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (selectedTeam) {

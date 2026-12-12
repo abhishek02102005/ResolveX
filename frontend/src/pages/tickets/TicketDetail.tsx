@@ -104,18 +104,38 @@ export const TicketDetailView: React.FC = () => {
   }, [id, showToast]);
 
   useEffect(() => {
-    loadTicket();
+    if (!id) return;
+    let active = true;
+    ticketService
+      .getTicketById(Number(id))
+      .then((data) => {
+        if (active) setTicket(data);
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        const axiosErr = err as { response?: { data?: { message?: string } } };
+        showToast('Error', axiosErr.response?.data?.message || 'Failed to load ticket', 'error');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
     if (isManagerOrAdmin) {
       userService
         .getAllUsers()
         .then((users) => {
-          setEmployees(users.filter((u) => (u.role === 'EMPLOYEE' || u.role === 'MANAGER') && u.active));
+          if (active) {
+            setEmployees(users.filter((u) => (u.role === 'EMPLOYEE' || u.role === 'MANAGER') && u.active));
+          }
         })
         .catch(() => {
           // Non-fatal if user list cannot be loaded
         });
     }
-  }, [loadTicket, isManagerOrAdmin]);
+    return () => {
+      active = false;
+    };
+  }, [id, isManagerOrAdmin, showToast]);
 
   const handleAddComment = async (e: React.FormEvent) => {
     e.preventDefault();

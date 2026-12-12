@@ -288,7 +288,7 @@ cd frontend
 npm run lint
 npm run build
 ```
-**Observed Result:** `oxlint`: `0` errors (`10` non-blocking warnings); `tsc -b && vite build`: succeeded cleanly (`dist/` bundle generated).
+**Observed Result:** `oxlint`: `0` errors (`2` non-blocking Fast-Refresh `only-export-components` warnings); `tsc -b && vite build`: succeeded cleanly (`dist/` bundle generated).
 
 ### Docker & Live Browser Limitations
 - `docker compose config -q` validated cleanly (exit code `0`).

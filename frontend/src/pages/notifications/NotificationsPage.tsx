@@ -20,19 +20,20 @@ export const NotificationsPage: React.FC = () => {
   const { markAsRead, markAllAsRead } = useNotifications();
   const navigate = useNavigate();
 
-  const loadNotifications = async (page = 0) => {
-    try {
-      const res = await notificationService.getNotifications(page, 15);
-      setData(res);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    loadNotifications(0);
+    let active = true;
+    notificationService
+      .getNotifications(0, 15)
+      .then((res) => {
+        if (active) setData(res);
+      })
+      .catch(console.error)
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleItemClick = async (n: NotificationItem) => {

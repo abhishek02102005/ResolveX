@@ -16,12 +16,19 @@ export const AuditLogsPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    setLoading(true);
+    let active = true;
     userService
       .getAuditLogs(page, 20)
-      .then(setLogsData)
+      .then((data) => {
+        if (active) setLogsData(data);
+      })
       .catch(console.error)
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [page]);
 
   return (
@@ -91,14 +98,20 @@ export const AuditLogsPage: React.FC = () => {
               <div className="flex items-center space-x-2">
                 <button
                   disabled={logsData.page === 0}
-                  onClick={() => setPage(page - 1)}
+                  onClick={() => {
+                    setLoading(true);
+                    setPage(page - 1);
+                  }}
                   className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 flex items-center"
                 >
                   <ChevronLeft className="w-3.5 h-3.5 mr-1" /> Prev
                 </button>
                 <button
                   disabled={logsData.last}
-                  onClick={() => setPage(page + 1)}
+                  onClick={() => {
+                    setLoading(true);
+                    setPage(page + 1);
+                  }}
                   className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 flex items-center"
                 >
                   Next <ChevronRight className="w-3.5 h-3.5 ml-1" />

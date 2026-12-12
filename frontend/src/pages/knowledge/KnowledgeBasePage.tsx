@@ -27,9 +27,9 @@ export const KnowledgeBasePage: React.FC = () => {
   const { showToast } = useNotifications();
   const canPublish = user?.role === 'ADMIN' || user?.role === 'MANAGER';
 
-  const loadArticles = useCallback(async (query?: string) => {
+  const loadArticles = useCallback(async (query = '') => {
     try {
-      const q = (query ?? search).trim();
+      const q = query.trim();
       if (q) {
         const results = await knowledgeService.searchArticles(q);
         setArticlesData({
@@ -49,12 +49,29 @@ export const KnowledgeBasePage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [search]);
+  }, []);
 
   useEffect(() => {
-    userService.getCategories().then(setCategories).catch(console.error);
-    loadArticles('');
-  }, [loadArticles]);
+    let active = true;
+    userService
+      .getCategories()
+      .then((cats) => {
+        if (active) setCategories(cats);
+      })
+      .catch(console.error);
+    knowledgeService
+      .getArticles(0, 12)
+      .then((res) => {
+        if (active) setArticlesData(res);
+      })
+      .catch(console.error)
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();

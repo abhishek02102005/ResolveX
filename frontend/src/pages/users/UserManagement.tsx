@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState } from 'react';
 import { userService } from '../../services/userService';
 import { useAuth } from '../../context/AuthContext';
 import { useNotifications } from '../../context/NotificationContext';
@@ -32,24 +32,22 @@ export const UserManagement: React.FC = () => {
   const { showToast } = useNotifications();
   const isAdmin = currentUser?.role === 'ADMIN';
 
-  const loadData = useCallback(async () => {
-    try {
-      const [userList, deptList] = await Promise.all([
-        userService.getAllUsers(),
-        userService.getDepartments(),
-      ]);
-      setUsers(userList);
-      setDepartments(deptList);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    let active = true;
+    Promise.all([userService.getAllUsers(), userService.getDepartments()])
+      .then(([userList, deptList]) => {
+        if (!active) return;
+        setUsers(userList);
+        setDepartments(deptList);
+      })
+      .catch(console.error)
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleToggleActive = async (id: number) => {
     try {

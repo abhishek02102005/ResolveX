@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState } from 'react';
 import { slaService } from '../../services/slaService';
 import { useAuth } from '../../context/AuthContext';
 import { useNotifications } from '../../context/NotificationContext';
@@ -22,21 +22,22 @@ export const SlaConfiguration: React.FC = () => {
   const { showToast } = useNotifications();
   const isAdmin = user?.role === 'ADMIN';
 
-  const loadData = useCallback(async () => {
-    try {
-      const [pList, eList] = await Promise.all([slaService.getPolicies(), slaService.getEscalations()]);
-      setPolicies(pList);
-      setEscalations(eList);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    let active = true;
+    Promise.all([slaService.getPolicies(), slaService.getEscalations()])
+      .then(([pList, eList]) => {
+        if (!active) return;
+        setPolicies(pList);
+        setEscalations(eList);
+      })
+      .catch(console.error)
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleOpenEdit = (p: SlaPolicy) => {
     setSelectedPolicy(p);
