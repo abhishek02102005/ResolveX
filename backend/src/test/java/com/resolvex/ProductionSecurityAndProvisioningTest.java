@@ -2,11 +2,13 @@ package com.resolvex;
 
 import com.resolvex.config.DataSeeder;
 import com.resolvex.config.ProductionSecurityGuard;
+import com.resolvex.entity.BootstrapLock;
 import com.resolvex.entity.Role;
 import com.resolvex.entity.User;
 import com.resolvex.enums.RoleName;
 import com.resolvex.exception.BadRequestException;
 import com.resolvex.repository.AuditLogRepository;
+import com.resolvex.repository.BootstrapLockRepository;
 import com.resolvex.repository.RoleRepository;
 import com.resolvex.repository.UserRepository;
 import com.resolvex.service.AdminProvisioningService;
@@ -19,7 +21,9 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -37,9 +41,22 @@ public class ProductionSecurityAndProvisioningTest {
     @Autowired private AdminProvisioningService adminProvisioningService;
     @Autowired private UserRepository userRepository;
     @Autowired private RoleRepository roleRepository;
+    @Autowired private BootstrapLockRepository bootstrapLockRepository;
     @Autowired private PasswordEncoder passwordEncoder;
     @Autowired private AuditService auditService;
     @Autowired private AuditLogRepository auditLogRepository;
+    @Autowired private PlatformTransactionManager transactionManager;
+
+    private AdminProvisioningService newIndependentServiceInstance() {
+        return new AdminProvisioningService(
+                userRepository,
+                roleRepository,
+                bootstrapLockRepository,
+                passwordEncoder,
+                auditService,
+                transactionManager
+        );
+    }
 
     @Test
     @Transactional
@@ -140,21 +157,23 @@ public class ProductionSecurityAndProvisioningTest {
     }
 
     @Test
-    @DisplayName("Concurrent provisioning attempts create exactly one active administrator safely")
+    @DisplayName("Concurrent provisioning across independent service instances with distinct credentials creates exactly one active admin")
     void concurrentProvisioningCreatesOnlyOneAdmin() throws Exception {
-        int threads = 4;
-        ExecutorService executor = Executors.newFixedThreadPool(threads);
-        CountDownLatch ready = new CountDownLatch(threads);
+        int workers = 4;
+        ExecutorService executor = Executors.newFixedThreadPool(workers);
+        CountDownLatch ready = new CountDownLatch(workers);
         CountDownLatch start = new CountDownLatch(1);
         List<Future<AdminProvisioningService.ProvisionResult>> futures = new ArrayList<>();
 
         try {
-            for (int i = 0; i < threads; i++) {
+            for (int i = 0; i < workers; i++) {
                 final int idx = i;
+                // Distinct service instance per worker verifies database-level coordination (no shared JVM lock)
+                final AdminProvisioningService workerService = newIndependentServiceInstance();
                 futures.add(executor.submit(() -> {
                     ready.countDown();
                     start.await();
-                    return adminProvisioningService.provisionInitialAdmin(
+                    return workerService.provisionInitialAdmin(
                             "concurrent.admin." + idx,
                             "concurrent." + idx + "@company.com",
                             "C0ncurrent!StrongAdmin#2026",
@@ -175,17 +194,143 @@ public class ProductionSecurityAndProvisioningTest {
             }
 
             assertEquals(1, createdCount);
-            assertEquals(threads - 1, alreadyExistsCount);
+            assertEquals(workers - 1, alreadyExistsCount);
             assertEquals(1, userRepository.countByRoleNameAndActiveTrue(RoleName.ADMIN));
         } finally {
             executor.shutdownNow();
-            auditLogRepository.findAll().stream()
-                    .filter(a -> a.getUsername() != null && a.getUsername().startsWith("concurrent.admin."))
-                    .forEach(auditLogRepository::delete);
-            userRepository.findAll().stream()
-                    .filter(u -> u.getUsername().startsWith("concurrent.admin."))
-                    .forEach(userRepository::delete);
+            cleanupUsersByPrefix("concurrent.admin.");
         }
+    }
+
+    @Test
+    @DisplayName("Database PESSIMISTIC_WRITE lock blocks competing instance transaction until commit, preventing duplicate admins with different credentials")
+    void databaseLockSerializesIndependentInstancesAndPreventsDuplicateAdmins() throws Exception {
+        // Ensure singleton lock row exists before racing two independent transactions
+        if (!bootstrapLockRepository.existsById(AdminProvisioningService.ADMIN_LOCK_KEY)) {
+            bootstrapLockRepository.saveAndFlush(new BootstrapLock(AdminProvisioningService.ADMIN_LOCK_KEY));
+        }
+
+        AdminProvisioningService instanceA = newIndependentServiceInstance();
+        AdminProvisioningService instanceB = newIndependentServiceInstance();
+        TransactionTemplate txTemplate = new TransactionTemplate(transactionManager);
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        CountDownLatch lockAcquired = new CountDownLatch(1);
+        CountDownLatch releaseCommit = new CountDownLatch(1);
+
+        try {
+            Future<AdminProvisioningService.ProvisionResult> futureA = executor.submit(() ->
+                    txTemplate.execute(status -> {
+                        // Hold the PESSIMISTIC_WRITE (SELECT ... FOR UPDATE) lock in transaction A
+                        bootstrapLockRepository.findByLockKeyForUpdate(AdminProvisioningService.ADMIN_LOCK_KEY)
+                                .orElseThrow();
+                        lockAcquired.countDown();
+                        try {
+                            assertTrue(releaseCommit.await(5, TimeUnit.SECONDS));
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new RuntimeException(e);
+                        }
+                        return instanceA.provisionInitialAdmin(
+                                "instance.a.admin",
+                                "instance.a@company.com",
+                                "InstA!Strong#ProdAdmin2026",
+                                "Instance A Admin"
+                        );
+                    })
+            );
+
+            assertTrue(lockAcquired.await(5, TimeUnit.SECONDS));
+
+            // Launch independent instance B with completely different username & email
+            Future<AdminProvisioningService.ProvisionResult> futureB = executor.submit(() ->
+                    instanceB.provisionInitialAdmin(
+                            "instance.b.admin",
+                            "instance.b@company.com",
+                            "InstB!Strong#ProdAdmin2026",
+                            "Instance B Admin"
+                    )
+            );
+
+            // Instance B must still be blocked on the database lock while transaction A has not committed
+            Thread.sleep(250);
+            assertFalse(futureB.isDone(), "Competing instance must block on PESSIMISTIC_WRITE until transaction A commits");
+
+            releaseCommit.countDown();
+
+            assertEquals(AdminProvisioningService.ProvisionResult.CREATED, futureA.get(10, TimeUnit.SECONDS));
+            assertEquals(AdminProvisioningService.ProvisionResult.ALREADY_EXISTS, futureB.get(10, TimeUnit.SECONDS));
+            assertEquals(1, userRepository.countByRoleNameAndActiveTrue(RoleName.ADMIN));
+            assertTrue(userRepository.existsByUsername("instance.a.admin"));
+            assertFalse(userRepository.existsByUsername("instance.b.admin"));
+        } finally {
+            executor.shutdownNow();
+            cleanupUsersByPrefix("instance.");
+        }
+    }
+
+    @Test
+    @DisplayName("Failed provisioning rolls back and releases the database lock so a subsequent instance can provision")
+    void failedProvisioningReleasesDatabaseLockAndAllowsRecovery() throws Exception {
+        Role customerRole = roleRepository.findByName(RoleName.CUSTOMER)
+                .orElseGet(() -> roleRepository.save(new Role(RoleName.CUSTOMER, "Customer")));
+        User existingCustomer = new User("taken.user", "taken@company.com",
+                passwordEncoder.encode("Cust0mer!Strong#2026"), "Taken User", customerRole);
+        existingCustomer.setActive(true);
+        userRepository.saveAndFlush(existingCustomer);
+
+        AdminProvisioningService failingInstance = newIndependentServiceInstance();
+        AdminProvisioningService recoveryInstance = newIndependentServiceInstance();
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+
+        try {
+            // Failure 1: colliding username inside transaction after acquiring lock -> rollback must release lock
+            assertThrows(BadRequestException.class, () ->
+                    failingInstance.provisionInitialAdmin(
+                            "taken.user",
+                            "fresh@company.com",
+                            "Failing!Strong#Admin2026",
+                            "Failing Admin"
+                    )
+            );
+
+            // Failure 2: weak password validation failure inside transaction -> rollback must release lock
+            assertThrows(IllegalStateException.class, () ->
+                    failingInstance.provisionInitialAdmin(
+                            "weak.admin",
+                            "weak@company.com",
+                            "short",
+                            "Weak Admin"
+                    )
+            );
+
+            // Separate thread + separate instance must acquire the released lock cleanly and provision
+            Future<AdminProvisioningService.ProvisionResult> recoveryFuture = executor.submit(() ->
+                    recoveryInstance.provisionInitialAdmin(
+                            "recovered.admin",
+                            "recovered@company.com",
+                            "Rec0vered!Strong#Admin2026",
+                            "Recovered Admin"
+                    )
+            );
+
+            assertEquals(AdminProvisioningService.ProvisionResult.CREATED, recoveryFuture.get(10, TimeUnit.SECONDS));
+            assertEquals(1, userRepository.countByRoleNameAndActiveTrue(RoleName.ADMIN));
+            assertTrue(userRepository.findByUsername("recovered.admin").orElseThrow().getActive());
+        } finally {
+            executor.shutdownNow();
+            cleanupUsersByPrefix("recovered.admin");
+            cleanupUsersByPrefix("taken.user");
+        }
+    }
+
+    private void cleanupUsersByPrefix(String usernamePrefix) {
+        auditLogRepository.findAll().stream()
+                .filter(a -> a.getUsername() != null && a.getUsername().startsWith(usernamePrefix))
+                .forEach(auditLogRepository::delete);
+        userRepository.findAll().stream()
+                .filter(u -> u.getUsername().startsWith(usernamePrefix))
+                .forEach(userRepository::delete);
     }
 
     @Test
@@ -221,6 +366,7 @@ public class ProductionSecurityAndProvisioningTest {
                 "V2 demo seed SQL must NOT be inside production db/migration");
         assertTrue(new ClassPathResource("db/migration/V3__seed_reference_data.sql").exists());
         assertTrue(new ClassPathResource("db/migration/V4__disable_legacy_demo_accounts.sql").exists());
+        assertTrue(new ClassPathResource("db/migration/V5__add_bootstrap_locks_table.sql").exists());
         assertTrue(new ClassPathResource("db/demo/demo_seed.sql").exists());
 
         Profile profileAnnotation = DataSeeder.class.getAnnotation(Profile.class);

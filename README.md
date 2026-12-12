@@ -80,7 +80,7 @@ ResolveX follows a **Controller → Service → Repository** layered modular mon
                                                                              │ Spring Data JPA
                                                                              ▼
                                                             ┌──────────────────────────────────┐
-                                                            │  PostgreSQL 16 (Flyway V1/V3/V4) │
+                                                            │  PostgreSQL 16 (Flyway V1–V5)    │
                                                             │  or H2 In-Memory (local/test)    │
                                                             └──────────────────────────────────┘
 ```
@@ -93,6 +93,7 @@ Flyway manages production PostgreSQL migrations cleanly with **complete separati
 - [`V1__init_schema.sql`](backend/src/main/resources/db/migration/V1__init_schema.sql): Creates all 16 relational tables, foreign keys, unique constraints, and performance indexes.
 - [`V3__seed_reference_data.sql`](backend/src/main/resources/db/migration/V3__seed_reference_data.sql): Idempotently seeds **reference metadata only** (`roles`, `departments`, `teams`, `categories`, `sla_policies`) and synchronizes PostgreSQL `BIGSERIAL` sequences. **Zero demo users or sample tickets are inserted.**
 - [`V4__disable_legacy_demo_accounts.sql`](backend/src/main/resources/db/migration/V4__disable_legacy_demo_accounts.sql): Forward-hardening migration for existing installations that previously ran legacy `V2`: safely sets `active = FALSE` on legacy demo accounts still carrying publicly documented demo password hashes without deleting any user rows or affecting accounts with custom passwords.
+- [`V5__add_bootstrap_locks_table.sql`](backend/src/main/resources/db/migration/V5__add_bootstrap_locks_table.sql): Creates the singleton `bootstrap_locks` table and `INITIAL_ADMIN_PROVISION` lock row used by `AdminProvisioningService` (`PESSIMISTIC_WRITE` / `SELECT ... FOR UPDATE`) to serialize initial administrator creation across concurrent backend instances.
 - [`db/demo/demo_seed.sql`](backend/src/main/resources/db/demo/demo_seed.sql): Stored outside `db/migration` strictly for offline reference; local demo seeding is handled in-memory by `DataSeeder` (`@Profile("!prod")`).
 
 ### Core Tables & Relationships
@@ -129,7 +130,7 @@ ResolveX/
 │   │   ├── main/resources/
 │   │   │   ├── application.yml
 │   │   │   ├── application-local.yml
-│   │   │   ├── db/migration/    # Production Flyway migrations (V1, V3, V4 — NO demo users)
+│   │   │   ├── db/migration/    # Production Flyway migrations (V1, V3, V4, V5 — NO demo users)
 │   │   │   └── db/demo/         # Offline demo SQL reference (never executed by Flyway)
 │   │   └── test/                # JUnit 5, Mockito & SpringBootTest integration suite
 │   ├── Dockerfile
@@ -240,7 +241,7 @@ All local H2 demo accounts are initialized **only in `local` mode** with passwor
 
 When running with `prod` (PostgreSQL / Docker Compose):
 - **Demo seeding is permanently disabled** (`DataSeeder` is `@Profile("!prod")` and `docker-compose.yml` locks `APP_SEED_ENABLED="false"`).
-- **Flyway runs `V1`, `V3`, and `V4` only**, creating schema + reference categories/roles/teams/SLA policies without any users or passwords.
+- **Flyway runs `V1`, `V3`, `V4`, and `V5`**, creating schema + reference categories/roles/teams/SLA policies + singleton `bootstrap_locks` without any users or passwords.
 - **`ProductionSecurityGuard`** automatically deactivates any legacy demo accounts found retaining `Password@123`.
 - **Mandatory secrets:** `DB_USER`, `DB_PASSWORD`, and `JWT_SECRET` (minimum 32 bytes / 256 bits) must be set via `.env` or environment variables—startup fails securely otherwise.
 
@@ -271,11 +272,11 @@ When running with `prod` (PostgreSQL / Docker Compose):
 cd backend
 mvn clean test "-Dspring.profiles.active=test"
 ```
-**Observed Result:** `Tests run: 28, Failures: 0, Errors: 0, Skipped: 0` (`BUILD SUCCESS`)
+**Observed Result:** `Tests run: 30, Failures: 0, Errors: 0, Skipped: 0` (`BUILD SUCCESS`)
 - `AssignmentEngineTest` (3 tests): lowest active workload selection, deterministic ID tie-breaking, empty candidate handling.
 - `AuthenticationTest` (5 tests): BCrypt hashing/verification, JWT signing & claim parsing, tampered token rejection, fail-fast on missing/short `JWT_SECRET` in `prod`.
 - `LocalDemoProfileTest` (1 test): boots `local` profile on H2, verifies `DataSeeder` populates demo accounts and 20 tickets, and confirms `POST /api/auth/login` succeeds for `admin` and `customer.alice`.
-- `ProductionSecurityAndProvisioningTest` (7 tests): verifies bootstrap skips cleanly without creating default passwords when unconfigured, rejects weak/`Password@123` passwords, verifies an active admin blocks additional bootstrap provisioning, verifies the `V2`+`V4` inactive legacy `admin` upgrade scenario allows provisioning a new active admin without reactivating the legacy record, verifies concurrent provisioning creates only one active admin safely, verifies `ProductionSecurityGuard` deactivates legacy `Password@123` demo users while preserving rotated accounts, and asserts `V2` demo SQL is excluded from `db/migration`.
+- `ProductionSecurityAndProvisioningTest` (9 tests): verifies bootstrap skips cleanly when unconfigured, rejects weak/`Password@123` passwords, verifies an active admin blocks additional bootstrap provisioning, verifies the `V2`+`V4` inactive legacy `admin` upgrade scenario allows provisioning a new active admin without reactivating the legacy record, verifies concurrent provisioning across independent `AdminProvisioningService` instances with distinct credentials creates only one active admin, verifies `PESSIMISTIC_WRITE` DB row lock blocks competing transactions until commit, verifies failed provisioning releases the DB lock on rollback, verifies `ProductionSecurityGuard`, and asserts `V1`/`V3`/`V4`/`V5` migration invariants with `V2` excluded from `db/migration`.
 - `ResolveXIntegrationTest` (4 tests): unauthenticated `401` checks, forced-`CUSTOMER` public registration, Admin-only staff creation, full E2E workflow + IDOR guards + SLA escalation + attachment upload/download + KB draft isolation + role dashboards + audit logs.
 - `SlaServiceTest` (2 tests): policy due-date calculation and fallback defaults.
 - `TicketStatusTransitionTest` (4 tests): valid status transitions, invalid transition rejection, customer restriction enforcement.
@@ -291,7 +292,7 @@ npm run build
 
 ### Docker & Live Browser Limitations
 - `docker compose config -q` validated cleanly (exit code `0`).
-- Live Docker Compose container startup against PostgreSQL 16 and interactive Chrome DevTools browser walkthrough remain **NOT TESTED** in this environment because `com.docker.service` was stopped (requires Windows elevation) and Chrome remote debugging was not active.
+- Live Docker Compose container startup against PostgreSQL 16, multi-process PostgreSQL bootstrap lock contention testing, and interactive Chrome DevTools browser walkthrough remain **NOT TESTED** in this environment because `com.docker.service` was stopped (requires Windows elevation) and no local PostgreSQL service or active Chrome remote debugging session was available.
 
 ---
 
